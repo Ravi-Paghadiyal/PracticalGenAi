@@ -5,10 +5,11 @@ export const GEMINI_MODELS = [
   'gemini-3.1-flash-lite',
 ]
 export const GEMINI_MODEL = GEMINI_MODELS[0]
-export const MAX_UPLOAD_BYTES = 3 * 1024 * 1024
+export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 export const MAX_OUTPUT_TOKENS = 8192
-export const BATCH_SIZE = 3
-export const RETRY_DELAY_MS = 1500
+export const BATCH_SIZE = 5
+export const BATCH_CONCURRENCY = 2
+export const RETRY_DELAY_MS = 800
 
 const AUTO_DETECT_LANGUAGE = 'Auto-Detect (from questions)'
 const OTHER_CUSTOM_LANGUAGE = 'Other (Custom)'
