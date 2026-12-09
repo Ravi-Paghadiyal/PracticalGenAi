@@ -2,7 +2,7 @@ import {
   BATCH_SIZE,
   buildBatchCodeRequest,
   buildExtractQuestionsRequest,
-  generateWithModelFallback,
+  GEMINI_MODELS,
   isInvalidApiKeyError,
   isSingleShortQuestion,
   MAX_UPLOAD_BYTES,
@@ -10,10 +10,13 @@ import {
   parseExtractedQuestions,
   parsePracticalResponse,
   resolveLanguageSelection,
+  RETRY_DELAY_MS,
   ValidationError,
 } from '../shared/practicalPrompt.js'
 
 export const API_KEY_STORAGE_KEY = 'practicalgen_gemini_api_key'
+const GEMINI_REST_BASE =
+  'https://generativelanguage.googleapis.com/v1beta/models'
 
 export class ApiKeyError extends Error {
   constructor(message) {
@@ -28,6 +31,21 @@ export function getStoredApiKey() {
   } catch {
     return ''
   }
+}
+
+export function getEnvFallbackApiKey() {
+  const raw =
+    typeof import.meta.env !== 'undefined'
+      ? (import.meta.env.VITE_GEMINI_API_KEY || '').trim()
+      : ''
+  if (!raw || raw === 'your_gemini_api_key_here') {
+    return ''
+  }
+  return raw
+}
+
+export function getEffectiveApiKey() {
+  return getStoredApiKey() || getEnvFallbackApiKey()
 }
 
 export function saveStoredApiKey(apiKey) {
@@ -93,104 +111,131 @@ export function fileToBase64(file) {
   })
 }
 
-async function runLocallyInDev(action, payload, userApiKey) {
-  const envKey =
-    typeof import.meta.env !== 'undefined'
-      ? import.meta.env.VITE_GEMINI_API_KEY
-      : ''
-  const apiKey = (userApiKey || envKey || '').trim()
+function formatRestRequestBody({ contents, config }) {
+  const parts = Array.isArray(contents) ? contents : [{ text: String(contents) }]
 
-  if (!apiKey || apiKey === 'your_gemini_api_key_here') {
-    throw new ApiKeyError('Please enter your Gemini API Key first.')
+  const body = {
+    contents: [
+      {
+        role: 'user',
+        parts,
+      },
+    ],
+    generationConfig: {
+      responseMimeType: config.responseMimeType,
+      responseSchema: config.responseSchema,
+      maxOutputTokens: config.maxOutputTokens,
+    },
   }
 
-  const { GoogleGenAI } = await import('@google/genai')
-  const ai = new GoogleGenAI({ apiKey })
+  if (config.systemInstruction) {
+    body.systemInstruction = {
+      parts: [{ text: config.systemInstruction }],
+    }
+  }
 
-  try {
-    if (action === 'extract') {
-      const { contents, config } = buildExtractQuestionsRequest(payload)
-      const response = await generateWithModelFallback({
-        ai,
-        contents,
-        config,
+  return body
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function callGeminiRestWithFallback({
+  contents,
+  config,
+  apiKey,
+  models = GEMINI_MODELS,
+  retryDelayMs = RETRY_DELAY_MS,
+  sleepFn = sleep,
+}) {
+  const requestBody = formatRestRequestBody({ contents, config })
+  let lastError = null
+
+  for (let i = 0; i < models.length; i += 1) {
+    const model = models[i]
+    const hasNext = i < models.length - 1
+    const url = `${GEMINI_REST_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`
+
+    let response
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(requestBody),
       })
-      return { questions: parseExtractedQuestions(response.text) }
+    } catch {
+      throw new Error(
+        'Network error: Unable to reach the Gemini API. Please check your internet connection and try again.',
+      )
     }
 
-    const { contents, config } = buildBatchCodeRequest(payload)
-    const response = await generateWithModelFallback({
-      ai,
-      contents,
-      config,
-    })
-    return {
-      practicals: parsePracticalResponse(response.text, payload.questionsBatch),
+    let data = null
+    try {
+      data = await response.json()
+    } catch {
+      data = null
     }
-  } catch (err) {
+
+    if (response.ok) {
+      const candidate = data?.candidates?.[0]
+      const text =
+        candidate?.content?.parts?.map((p) => p?.text || '').join('') || ''
+
+      if (!text.trim()) {
+        const finishReason = candidate?.finishReason
+        const emptyErr = new Error(
+          finishReason && finishReason !== 'STOP'
+            ? `Gemini returned an empty response (${finishReason}).`
+            : 'Gemini returned an empty response. Please try again.',
+        )
+        emptyErr.status = response.status
+        lastError = emptyErr
+        if (hasNext) {
+          continue
+        }
+        throw emptyErr
+      }
+
+      return text
+    }
+
+    const rawMessage =
+      data?.error?.message ||
+      `Gemini API request failed with status ${response.status}.`
+    const status = response.status
+    const err = new Error(
+      String(rawMessage).includes(String(status))
+        ? rawMessage
+        : `(${status}) ${rawMessage}`,
+    )
+    err.status = status
+    lastError = err
+
     if (isInvalidApiKeyError(err)) {
       throw new ApiKeyError(
         'Your Gemini API key appears invalid or expired. Please open Settings and replace it.',
       )
     }
-    throw err
-  }
-}
 
-async function postGenerateApi(action, payload, apiKey) {
-  const response = await fetch('/api/generate', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-gemini-api-key': apiKey,
-    },
-    body: JSON.stringify({ action, ...payload }),
-  })
-
-  if (
-    typeof import.meta.env !== 'undefined' &&
-    import.meta.env.DEV &&
-    response.status === 404
-  ) {
-    return runLocallyInDev(action, payload, apiKey)
+    if (hasNext) {
+      if ((status === 503 || status === 429) && retryDelayMs > 0) {
+        await sleepFn(retryDelayMs)
+      }
+      continue
+    }
   }
 
-  if (response.status === 413) {
-    throw new Error(
-      'Uploaded file exceeds the server payload limit. Please use a file under 3 MB.',
-    )
-  }
-
-  let data = null
-  try {
-    data = await response.json()
-  } catch {
-    throw new Error(
-      `Unexpected server response (${response.status}). Please try again.`,
-    )
-  }
-
-  if (!response.ok) {
-    if (
-      response.status === 401 ||
-      data?.code === 'INVALID_API_KEY' ||
-      data?.code === 'MISSING_API_KEY'
-    ) {
-      throw new ApiKeyError(
-        data?.error ||
-          'Your Gemini API key appears invalid or expired. Please open Settings and replace it.',
+  if (lastError instanceof Error) {
+    if (lastError.status === 429) {
+      throw new Error(
+        `Gemini quota or rate limit exceeded: ${lastError.message}`,
       )
     }
-    const errorText = data?.error || 'Gemini request failed. Please try again.'
-    const statusCode = data?.status || response.status
-    throw new Error(
-      statusCode && !String(errorText).includes(String(statusCode))
-        ? `(${statusCode}) ${errorText}`
-        : errorText,
-    )
+    throw lastError
   }
 
-  return data
+  throw new Error('Gemini API request failed. Please try again.')
 }
 
 export async function generatePracticalCode({
@@ -204,7 +249,7 @@ export async function generatePracticalCode({
   onProgress,
   onBatchComplete,
 }) {
-  const trimmedKey = (apiKey || '').trim()
+  const trimmedKey = (apiKey || getEffectiveApiKey()).trim()
   if (!trimmedKey) {
     throw new ApiKeyError('Please enter your Gemini API Key first.')
   }
@@ -237,54 +282,40 @@ export async function generatePracticalCode({
     )
   }
 
-  buildExtractQuestionsRequest(extractPayload)
+  const extractRequest = buildExtractQuestionsRequest(extractPayload)
 
   // Fast single-call mode for short pasted text (1-2 lines, single question)
   if (inputMode === 'paste' && isSingleShortQuestion(questionsText)) {
     const singleQuestion = normalizeSingleQuestionText(questionsText)
     onProgress?.('Generating code: 1 / 1...')
 
-    const batchResult = await postGenerateApi(
-      'generate_batch',
-      {
-        language,
-        customLanguage,
-        referenceBook,
-        questionsBatch: [
-          {
-            number: 1,
-            question: singleQuestion,
-          },
-        ],
-      },
-      trimmedKey,
-    )
+    const batchQuestion = [{ number: 1, question: singleQuestion }]
+    const batchRequest = buildBatchCodeRequest({
+      language,
+      customLanguage,
+      referenceBook,
+      questionsBatch: batchQuestion,
+    })
 
-    const batchPracticals = batchResult?.practicals
-    if (!Array.isArray(batchPracticals) || batchPracticals.length === 0) {
-      throw new Error('Invalid code response received from Gemini.')
-    }
+    const rawText = await callGeminiRestWithFallback({
+      ...batchRequest,
+      apiKey: trimmedKey,
+    })
 
+    const batchPracticals = parsePracticalResponse(rawText, batchQuestion)
     onBatchComplete?.(batchPracticals)
     return batchPracticals
   }
 
   // Step 1: Extract ALL questions across all pages
   onProgress?.('Extracting questions...')
-  const extractResult = await postGenerateApi(
-    'extract',
-    extractPayload,
-    trimmedKey,
-  )
+  const rawExtractText = await callGeminiRestWithFallback({
+    ...extractRequest,
+    apiKey: trimmedKey,
+  })
+  const questions = parseExtractedQuestions(rawExtractText)
 
-  const questions = extractResult?.questions
-  if (!Array.isArray(questions) || questions.length === 0) {
-    throw new Error(
-      'No practical questions were found. Please check your input and try again.',
-    )
-  }
-
-  // Step 2: Generate code in batches of 5 questions
+  // Step 2: Generate code in batches of 3 questions
   const total = questions.length
   const allPracticals = []
 
@@ -299,21 +330,18 @@ export async function generatePracticalCode({
         question,
       }))
 
-    const batchResult = await postGenerateApi(
-      'generate_batch',
-      {
-        language,
-        customLanguage,
-        referenceBook,
-        questionsBatch,
-      },
-      trimmedKey,
-    )
+    const batchRequest = buildBatchCodeRequest({
+      language,
+      customLanguage,
+      referenceBook,
+      questionsBatch,
+    })
 
-    const batchPracticals = batchResult?.practicals
-    if (!Array.isArray(batchPracticals) || batchPracticals.length === 0) {
-      throw new Error('Invalid code batch received from Gemini.')
-    }
+    const rawBatchText = await callGeminiRestWithFallback({
+      ...batchRequest,
+      apiKey: trimmedKey,
+    })
+    const batchPracticals = parsePracticalResponse(rawBatchText, questionsBatch)
 
     allPracticals.push(...batchPracticals)
     onBatchComplete?.(batchPracticals)
@@ -330,7 +358,7 @@ export async function regenerateSinglePractical({
   question,
   apiKey,
 }) {
-  const trimmedKey = (apiKey || '').trim()
+  const trimmedKey = (apiKey || getEffectiveApiKey()).trim()
   if (!trimmedKey) {
     throw new ApiKeyError('Please enter your Gemini API Key first.')
   }
@@ -349,26 +377,29 @@ export async function regenerateSinglePractical({
       ? number
       : 1
 
-  const batchResult = await postGenerateApi(
-    'generate_batch',
+  const questionsBatch = [
     {
-      language,
-      customLanguage,
-      referenceBook,
-      questionsBatch: [
-        {
-          number: practicalNumber,
-          question: trimmedQuestion,
-        },
-      ],
+      number: practicalNumber,
+      question: trimmedQuestion,
     },
-    trimmedKey,
-  )
+  ]
 
-  const regenerated = batchResult?.practicals?.[0]
-  if (!regenerated) {
+  const batchRequest = buildBatchCodeRequest({
+    language,
+    customLanguage,
+    referenceBook,
+    questionsBatch,
+  })
+
+  const rawText = await callGeminiRestWithFallback({
+    ...batchRequest,
+    apiKey: trimmedKey,
+  })
+
+  const practicals = parsePracticalResponse(rawText, questionsBatch)
+  if (!practicals[0]) {
     throw new Error('Failed to regenerate code. Please try again.')
   }
 
-  return regenerated
+  return practicals[0]
 }

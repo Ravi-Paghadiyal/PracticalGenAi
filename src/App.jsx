@@ -7,6 +7,7 @@ import {
   ApiKeyError,
   clearStoredApiKey,
   generatePracticalCode,
+  getEffectiveApiKey,
   getStoredApiKey,
   regenerateSinglePractical,
   saveStoredApiKey,
@@ -15,11 +16,8 @@ import {
 let fallbackIdCounter = 0
 
 function createPracticalId() {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID()
-  }
   fallbackIdCounter += 1
-  return `practical-${Date.now()}-${fallbackIdCounter}`
+  return `${Date.now().toString()}${Math.random().toString(36).slice(2)}${fallbackIdCounter}`
 }
 
 function attachIds(items) {
@@ -123,7 +121,7 @@ function App() {
   const handleGenerate = async () => {
     clearErrorState()
 
-    const currentKey = getStoredApiKey()
+    const currentKey = getEffectiveApiKey()
     if (!currentKey) {
       setStoredApiKey('')
       openSettingsModal('Please enter your Gemini API Key first.')
@@ -195,7 +193,7 @@ function App() {
 
     clearErrorState()
 
-    const currentKey = getStoredApiKey()
+    const currentKey = getEffectiveApiKey()
     if (!currentKey) {
       setStoredApiKey('')
       openSettingsModal('Please enter your Gemini API Key first.')
@@ -287,7 +285,7 @@ function App() {
   const hasApiKey = Boolean(storedApiKey)
 
   return (
-    <div className="min-h-screen text-black flex flex-col">
+    <div className="min-h-screen text-black flex flex-col overflow-x-hidden">
       {/* Top Navbar */}
       <header className="sticky top-0 z-10 h-16 bg-[#FFFDF7] border-b-2 border-black">
         <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">

@@ -59,7 +59,7 @@ function SettingsModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md bg-white border-2 border-black shadow-[8px_8px_0px_0px_#000]"
+        className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white border-2 border-black shadow-[8px_8px_0px_0px_#000]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}

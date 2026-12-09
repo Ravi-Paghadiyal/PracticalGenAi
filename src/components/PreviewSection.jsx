@@ -285,7 +285,7 @@ function PreviewSection({
                       <div
                         role="listbox"
                         aria-label="Practical numbers"
-                        className="absolute left-1/2 -translate-x-1/2 top-full mt-2 z-30 w-60 border-2 border-black bg-white p-2.5 shadow-[4px_4px_0px_0px_#000]"
+                        className="absolute right-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 top-full mt-2 z-30 w-56 sm:w-60 max-w-[calc(100vw-2rem)] border-2 border-black bg-white p-2.5 shadow-[4px_4px_0px_0px_#000]"
                       >
                         <div className="mb-2 flex items-center justify-between border-b border-black pb-1.5">
                           <span className="font-mono text-[10px] font-black uppercase tracking-wider text-black">
