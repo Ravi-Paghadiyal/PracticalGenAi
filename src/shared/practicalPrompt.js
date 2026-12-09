@@ -1,7 +1,9 @@
 export const GEMINI_MODELS = [
-  'gemini-2.5-flash',
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
   'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
 ]
 export const GEMINI_MODEL = GEMINI_MODELS[0]
 export const MAX_UPLOAD_BYTES = 3 * 1024 * 1024
@@ -11,7 +13,6 @@ export const RETRY_DELAY_MS = 1500
 
 const AUTO_DETECT_LANGUAGE = 'Auto-Detect (from questions)'
 const OTHER_CUSTOM_LANGUAGE = 'Other (Custom)'
-const RETRYABLE_STATUS_CODES = new Set([503, 429, 404])
 
 export const EXTRACTION_RESPONSE_SCHEMA = {
   type: 'ARRAY',
@@ -60,41 +61,12 @@ export function getErrorStatus(err) {
   if (typeof direct === 'number' && Number.isFinite(direct)) {
     return direct
   }
-  const msg = String(err?.message || '').toLowerCase()
-  if (
-    msg.includes('503') ||
-    msg.includes('high demand') ||
-    msg.includes('overloaded') ||
-    msg.includes('unavailable')
-  ) {
-    return 503
-  }
-  if (
-    msg.includes('429') ||
-    msg.includes('rate limit') ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('quota')
-  ) {
-    return 429
-  }
-  if (
-    msg.includes('404') ||
-    msg.includes('not found') ||
-    msg.includes('not supported')
-  ) {
-    return 404
+  const msg = String(err?.message || '')
+  const codeMatch = msg.match(/\b(400|401|403|404|429|500|502|503|504)\b/)
+  if (codeMatch) {
+    return Number(codeMatch[1])
   }
   return null
-}
-
-export function buildConfigForModel(baseConfig, model) {
-  if (typeof model === 'string' && model.startsWith('gemini-2.5')) {
-    return {
-      ...baseConfig,
-      thinkingConfig: { thinkingBudget: 0 },
-    }
-  }
-  return { ...baseConfig }
 }
 
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -108,7 +80,6 @@ export async function generateWithModelFallback({
   sleepFn = defaultSleep,
 }) {
   let lastError = null
-  let sawRetryable = false
 
   for (let i = 0; i < models.length; i += 1) {
     const model = models[i]
@@ -118,7 +89,7 @@ export async function generateWithModelFallback({
       return await ai.models.generateContent({
         model,
         contents,
-        config: buildConfigForModel(config, model),
+        config,
       })
     } catch (err) {
       lastError = err
@@ -128,36 +99,55 @@ export async function generateWithModelFallback({
       }
 
       const status = getErrorStatus(err)
-      const isRetryable = status !== null && RETRYABLE_STATUS_CODES.has(status)
-
-      if (isRetryable) {
-        sawRetryable = true
-      }
-
-      if (isRetryable && hasNext) {
+      if (hasNext) {
         if ((status === 503 || status === 429) && retryDelayMs > 0) {
           await sleepFn(retryDelayMs)
         }
         continue
       }
-
-      break
     }
   }
 
-  if (sawRetryable) {
-    throw new Error(
-      'All Gemini models are currently experiencing high demand or rate limits (503/429). Please wait a few seconds and try again.',
-    )
-  }
-
-  if (lastError instanceof Error && lastError.message) {
+  if (lastError instanceof Error) {
     throw lastError
   }
 
-  throw new Error(
-    'Gemini request failed across all fallback models. Please try again.',
-  )
+  throw new Error(String(lastError || 'Gemini API request failed.'))
+}
+
+export function isSingleShortQuestion(questionsText) {
+  const trimmed = (questionsText || '').trim()
+  if (!trimmed || trimmed.length > 280) {
+    return false
+  }
+
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+
+  if (lines.length === 0 || lines.length > 2) {
+    return false
+  }
+
+  if (lines.length === 2 && /^(?:q\s*)?2\s*[.):-]/i.test(lines[1])) {
+    return false
+  }
+
+  if (
+    /\s+(?:2|ii)\s*[.)]\s+/i.test(trimmed) &&
+    /^(?:q\s*)?1\s*[.):-]/i.test(trimmed)
+  ) {
+    return false
+  }
+
+  return true
+}
+
+export function normalizeSingleQuestionText(questionsText) {
+  const trimmed = (questionsText || '').trim()
+  const withoutPrefix = trimmed.replace(/^(?:q\s*)?1\s*[.):-]\s*/i, '').trim()
+  return withoutPrefix || trimmed
 }
 
 export function resolveLanguageSelection(language, customLanguage) {

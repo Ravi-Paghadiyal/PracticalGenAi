@@ -107,12 +107,15 @@ export default async function handler(req, res) {
       })
     }
     const status = getErrorStatus(err)
+    const httpStatus =
+      typeof status === 'number' && status >= 400 && status <= 599 ? status : 500
     const message =
       err instanceof Error && err.message
         ? err.message
         : 'Gemini request failed. Please verify your API key and try again.'
-    return res.status(status === 503 || status === 429 ? status : 500).json({
+    return res.status(httpStatus).json({
       error: message,
+      status: httpStatus,
     })
   }
 }

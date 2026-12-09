@@ -4,7 +4,9 @@ import {
   buildExtractQuestionsRequest,
   generateWithModelFallback,
   isInvalidApiKeyError,
+  isSingleShortQuestion,
   MAX_UPLOAD_BYTES,
+  normalizeSingleQuestionText,
   parseExtractedQuestions,
   parsePracticalResponse,
   resolveLanguageSelection,
@@ -179,7 +181,13 @@ async function postGenerateApi(action, payload, apiKey) {
           'Your Gemini API key appears invalid or expired. Please open Settings and replace it.',
       )
     }
-    throw new Error(data?.error || 'Gemini request failed. Please try again.')
+    const errorText = data?.error || 'Gemini request failed. Please try again.'
+    const statusCode = data?.status || response.status
+    throw new Error(
+      statusCode && !String(errorText).includes(String(statusCode))
+        ? `(${statusCode}) ${errorText}`
+        : errorText,
+    )
   }
 
   return data
@@ -230,6 +238,36 @@ export async function generatePracticalCode({
   }
 
   buildExtractQuestionsRequest(extractPayload)
+
+  // Fast single-call mode for short pasted text (1-2 lines, single question)
+  if (inputMode === 'paste' && isSingleShortQuestion(questionsText)) {
+    const singleQuestion = normalizeSingleQuestionText(questionsText)
+    onProgress?.('Generating code: 1 / 1...')
+
+    const batchResult = await postGenerateApi(
+      'generate_batch',
+      {
+        language,
+        customLanguage,
+        referenceBook,
+        questionsBatch: [
+          {
+            number: 1,
+            question: singleQuestion,
+          },
+        ],
+      },
+      trimmedKey,
+    )
+
+    const batchPracticals = batchResult?.practicals
+    if (!Array.isArray(batchPracticals) || batchPracticals.length === 0) {
+      throw new Error('Invalid code response received from Gemini.')
+    }
+
+    onBatchComplete?.(batchPracticals)
+    return batchPracticals
+  }
 
   // Step 1: Extract ALL questions across all pages
   onProgress?.('Extracting questions...')

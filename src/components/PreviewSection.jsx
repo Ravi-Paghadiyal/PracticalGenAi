@@ -1,7 +1,11 @@
+import { useEffect, useRef, useState } from 'react'
 import {
+  Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Code2,
+  Copy,
   Download,
   Eye,
   Image as ImageIcon,
@@ -33,6 +37,11 @@ function PreviewSection({
   onAddPractical,
   onDownloadDocx,
 }) {
+  const [isJumpOpen, setIsJumpOpen] = useState(false)
+  const [copiedId, setCopiedId] = useState(null)
+  const jumpMenuRef = useRef(null)
+  const copyTimeoutRef = useRef(null)
+
   const hasPracticals = practicals.length > 0
   const isAnyRegenerating = Boolean(regeneratingId)
   const canDownload =
@@ -45,19 +54,71 @@ function PreviewSection({
   const isCardRegenerating = Boolean(
     currentItem && regeneratingId === currentItem.id,
   )
+  const isCopied = Boolean(currentItem && copiedId === currentItem.id)
 
   const isFirst = safeIndex <= 0
   const isLast = safeIndex >= practicals.length - 1
 
+  useEffect(() => {
+    if (!isJumpOpen) return undefined
+
+    const handlePointerDown = (e) => {
+      if (jumpMenuRef.current && !jumpMenuRef.current.contains(e.target)) {
+        setIsJumpOpen(false)
+      }
+    }
+
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setIsJumpOpen(false)
+      }
+    }
+
+    document.addEventListener('mousedown', handlePointerDown)
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [isJumpOpen])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current) {
+        clearTimeout(copyTimeoutRef.current)
+      }
+    }
+  }, [])
+
   const handlePrevious = () => {
     if (!isFirst) {
+      setIsJumpOpen(false)
       onChangeIndex(safeIndex - 1)
     }
   }
 
   const handleNext = () => {
     if (!isLast) {
+      setIsJumpOpen(false)
       onChangeIndex(safeIndex + 1)
+    }
+  }
+
+  const handleCopyCode = async () => {
+    if (!currentItem || isCardRegenerating) return
+    const textToCopy = currentItem.code ?? ''
+
+    try {
+      await navigator.clipboard.writeText(textToCopy)
+      setCopiedId(currentItem.id)
+      if (copyTimeoutRef.current) {
+        clearTimeout(copyTimeoutRef.current)
+      }
+      copyTimeoutRef.current = setTimeout(() => {
+        setCopiedId(null)
+      }, 2000)
+    } catch {
+      // Ignore clipboard write errors in restricted contexts
     }
   }
 
@@ -198,24 +259,69 @@ function PreviewSection({
                 </span>
 
                 {practicals.length > 1 && (
-                  <label className="sr-only" htmlFor="practical-jump-select">
-                    Jump to practical
-                  </label>
-                )}
-                {practicals.length > 1 && (
-                  <select
-                    id="practical-jump-select"
-                    aria-label="Jump to practical"
-                    value={safeIndex}
-                    onChange={(e) => onChangeIndex(Number(e.target.value))}
-                    className="border-2 border-black bg-white px-2 py-1 font-mono text-xs font-bold text-black focus:bg-[#FFFDF0] focus:outline-none cursor-pointer"
-                  >
-                    {practicals.map((p, idx) => (
-                      <option key={p.id} value={idx}>
-                        #{p.number || idx + 1}
-                      </option>
-                    ))}
-                  </select>
+                  <div ref={jumpMenuRef} className="relative">
+                    <button
+                      type="button"
+                      aria-label="Jump to practical"
+                      aria-expanded={isJumpOpen}
+                      aria-haspopup="listbox"
+                      onClick={() => setIsJumpOpen((prev) => !prev)}
+                      className={`inline-flex items-center gap-1 border-2 border-black px-2.5 py-1 font-mono text-xs font-bold text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all cursor-pointer ${
+                        isJumpOpen
+                          ? 'bg-[#A5F3FC]'
+                          : 'bg-white hover:bg-[#A5F3FC]'
+                      }`}
+                    >
+                      <span>#{currentItem.number || safeIndex + 1}</span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform ${
+                          isJumpOpen ? 'rotate-180' : ''
+                        }`}
+                        strokeWidth={2.5}
+                      />
+                    </button>
+
+                    {isJumpOpen && (
+                      <div
+                        role="listbox"
+                        aria-label="Practical numbers"
+                        className="absolute left-1/2 -translate-x-1/2 top-full mt-2 z-30 w-60 border-2 border-black bg-white p-2.5 shadow-[4px_4px_0px_0px_#000]"
+                      >
+                        <div className="mb-2 flex items-center justify-between border-b border-black pb-1.5">
+                          <span className="font-mono text-[10px] font-black uppercase tracking-wider text-black">
+                            Jump to Practical
+                          </span>
+                          <span className="font-mono text-[10px] font-bold text-neutral-600">
+                            {practicals.length} total
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-5 gap-1.5 max-h-48 overflow-y-auto pr-0.5">
+                          {practicals.map((p, idx) => {
+                            const isActive = idx === safeIndex
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                role="option"
+                                aria-selected={isActive}
+                                onClick={() => {
+                                  onChangeIndex(idx)
+                                  setIsJumpOpen(false)
+                                }}
+                                className={`border-2 border-black py-1.5 font-mono text-xs transition-all cursor-pointer ${
+                                  isActive
+                                    ? 'bg-[#FFE600] font-black text-black shadow-[2px_2px_0px_0px_#000]'
+                                    : 'bg-[#F4F4F0] hover:bg-[#A5F3FC] font-bold text-black'
+                                }`}
+                              >
+                                #{p.number || idx + 1}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -325,7 +431,7 @@ function PreviewSection({
 
                 {/* 2. Editable Code Block */}
                 <div>
-                  <div className="flex items-center justify-between mb-1.5">
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
                     <label
                       htmlFor={`practical-code-${currentItem.id}`}
                       className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-black"
@@ -333,9 +439,36 @@ function PreviewSection({
                       <Code2 className="h-3.5 w-3.5" strokeWidth={2.5} />
                       <span>Code</span>
                     </label>
-                    <span className="border border-black bg-[#FFE600] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-black">
-                      {language}
-                    </span>
+
+                    <div className="flex items-center gap-2">
+                      <span className="border-2 border-black bg-[#FFE600] px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-black">
+                        {language}
+                      </span>
+
+                      <button
+                        type="button"
+                        disabled={isCardRegenerating}
+                        onClick={handleCopyCode}
+                        aria-label="Copy practical code"
+                        className={`inline-flex items-center gap-1 border-2 border-black px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer ${
+                          isCopied
+                            ? 'bg-[#BEF264]'
+                            : 'bg-white hover:bg-[#A5F3FC]'
+                        }`}
+                      >
+                        {isCopied ? (
+                          <>
+                            <Check className="h-3 w-3" strokeWidth={2.5} />
+                            <span>Copied!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" strokeWidth={2.5} />
+                            <span>Copy Code</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   {isCardRegenerating ? (
