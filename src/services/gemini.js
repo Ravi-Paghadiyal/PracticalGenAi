@@ -1,25 +1,29 @@
 import {
-  BATCH_CONCURRENCY,
   BATCH_SIZE,
   buildBatchCodeRequest,
   buildExtractQuestionsRequest,
   GEMINI_MODELS,
+  INTER_BATCH_DELAY_MS,
   isInvalidApiKeyError,
   isSingleShortQuestion,
+  MAX_RETRY_ROUNDS,
   MAX_UPLOAD_BYTES,
   normalizeSingleQuestionText,
   parseExtractedQuestions,
   parsePracticalResponse,
+  RATE_LIMIT_PAUSE_SECONDS,
+  REQUEST_TIMEOUT_MS,
   resolveLanguageSelection,
   RETRY_DELAY_MS,
   ValidationError,
 } from '../shared/practicalPrompt.js'
 
 export const API_KEY_STORAGE_KEY = 'practicalgen_gemini_api_key'
+export const PRACTICALS_STORAGE_KEY = 'practicalgen_saved_practicals'
+export const EXTRACTION_STATE_STORAGE_KEY = 'practicalgen_extraction_state'
+
 const GEMINI_REST_BASE =
   'https://generativelanguage.googleapis.com/v1beta/models'
-const REQUEST_TIMEOUT_MS = 45000
-const NETWORK_RETRY_DELAY_MS = 700
 const IMAGE_COMPRESS_THRESHOLD_BYTES = 500 * 1024
 const IMAGE_MAX_DIMENSION = 1600
 
@@ -84,6 +88,80 @@ export function clearStoredApiKey() {
   resetModelCache()
   try {
     window.localStorage.removeItem(API_KEY_STORAGE_KEY)
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export function loadSavedPracticals() {
+  try {
+    const raw = window.localStorage.getItem(PRACTICALS_STORAGE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(
+      (item) => item && typeof item === 'object' && 'id' in item,
+    )
+  } catch {
+    return []
+  }
+}
+
+export function savePracticalsToStorage(practicals) {
+  try {
+    if (!Array.isArray(practicals) || practicals.length === 0) {
+      window.localStorage.removeItem(PRACTICALS_STORAGE_KEY)
+    } else {
+      window.localStorage.setItem(
+        PRACTICALS_STORAGE_KEY,
+        JSON.stringify(practicals),
+      )
+    }
+  } catch {
+    // Ignore storage quota restrictions
+  }
+}
+
+export function loadSavedExtractionState() {
+  try {
+    const raw = window.localStorage.getItem(EXTRACTION_STATE_STORAGE_KEY)
+    if (!raw) return { questions: [], nextIndex: 0 }
+    const parsed = JSON.parse(raw)
+    const questions = Array.isArray(parsed?.questions)
+      ? parsed.questions.filter((q) => typeof q === 'string' && q.trim())
+      : []
+    const nextIndex =
+      typeof parsed?.nextIndex === 'number' && parsed.nextIndex >= 0
+        ? Math.min(parsed.nextIndex, questions.length)
+        : 0
+    return { questions, nextIndex }
+  } catch {
+    return { questions: [], nextIndex: 0 }
+  }
+}
+
+export function saveExtractionState({ questions, nextIndex }) {
+  try {
+    if (
+      !Array.isArray(questions) ||
+      questions.length === 0 ||
+      nextIndex >= questions.length
+    ) {
+      window.localStorage.removeItem(EXTRACTION_STATE_STORAGE_KEY)
+    } else {
+      window.localStorage.setItem(
+        EXTRACTION_STATE_STORAGE_KEY,
+        JSON.stringify({ questions, nextIndex }),
+      )
+    }
+  } catch {
+    // Ignore storage quota restrictions
+  }
+}
+
+export function clearExtractionState() {
+  try {
+    window.localStorage.removeItem(EXTRACTION_STATE_STORAGE_KEY)
   } catch {
     // Ignore storage restrictions
   }
@@ -235,46 +313,47 @@ function formatRestRequestBody({ contents, config }) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function fetchWithTimeoutAndRetry(
+async function fetchWithTimeout(
   url,
   options,
-  { timeoutMs = REQUEST_TIMEOUT_MS, sleepFn = sleep } = {},
+  { timeoutMs = REQUEST_TIMEOUT_MS } = {},
 ) {
-  const maxAttempts = 2
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : null
+  const timer = controller
+    ? setTimeout(() => controller.abort(), timeoutMs)
+    : null
 
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    const controller =
-      typeof AbortController !== 'undefined' ? new AbortController() : null
-    const timer = controller
-      ? setTimeout(() => controller.abort(), timeoutMs)
-      : null
-
-    try {
-      const response = await fetch(url, {
-        ...options,
-        ...(controller ? { signal: controller.signal } : {}),
-      })
-      if (timer) clearTimeout(timer)
-      return response
-    } catch (err) {
-      if (timer) clearTimeout(timer)
-      const isLast = attempt === maxAttempts - 1
-      if (!isLast) {
-        await sleepFn(NETWORK_RETRY_DELAY_MS)
-        continue
-      }
-      if (err?.name === 'AbortError') {
-        throw new Error(
-          'Request timed out while waiting for Gemini API. Please check your connection and try again.',
-        )
-      }
-      throw new Error(
-        'Network error: Unable to reach the Gemini API. Please check your internet connection, VPN/ad-blocker, or firewall and try again.',
+  try {
+    const response = await fetch(url, {
+      ...options,
+      ...(controller ? { signal: controller.signal } : {}),
+    })
+    if (timer) clearTimeout(timer)
+    return response
+  } catch (err) {
+    if (timer) clearTimeout(timer)
+    if (err?.name === 'AbortError') {
+      const timeoutErr = new Error(
+        `Request timed out after ${Math.round(timeoutMs / 1000)}s.`,
       )
+      timeoutErr.isTimeout = true
+      timeoutErr.status = 408
+      throw timeoutErr
     }
+    const netErr = new Error(
+      'Network error: Unable to reach the Gemini API. Please check your connection.',
+    )
+    netErr.isNetwork = true
+    throw netErr
   }
+}
 
-  throw new Error('Network error: Request failed.')
+async function pauseWithCountdown(seconds, onProgress, sleepFn) {
+  for (let remaining = seconds; remaining >= 1; remaining -= 1) {
+    onProgress?.(`Rate limit pause, resuming in ${remaining}s...`)
+    await sleepFn(1000)
+  }
 }
 
 function getOrderedModels(baseModels) {
@@ -299,7 +378,7 @@ const EXCLUDED_DISCOVERY_KEYWORDS = [
   'aqa',
 ]
 
-async function discoverFallbackModels(apiKey, excludedModels, sleepFn) {
+async function discoverFallbackModels(apiKey, excludedModels) {
   if (Array.isArray(cachedDiscoveredModels)) {
     const excluded = new Set(excludedModels)
     return cachedDiscoveredModels.filter((m) => !excluded.has(m))
@@ -307,10 +386,10 @@ async function discoverFallbackModels(apiKey, excludedModels, sleepFn) {
 
   try {
     const url = `${GEMINI_REST_BASE}?key=${encodeURIComponent(apiKey)}`
-    const response = await fetchWithTimeoutAndRetry(
+    const response = await fetchWithTimeout(
       url,
       { method: 'GET' },
-      { timeoutMs: 12000, sleepFn },
+      { timeoutMs: 12000 },
     )
     if (!response.ok) return []
     const data = await response.json()
@@ -359,21 +438,25 @@ function buildBodyWithoutSchema(requestBody) {
   }
 }
 
-async function callGeminiRestWithFallback({
+export async function callGeminiRestWithFallback({
   contents,
   config,
   apiKey,
   models = GEMINI_MODELS,
+  maxRetryRounds = MAX_RETRY_ROUNDS,
+  rateLimitPauseSeconds = RATE_LIMIT_PAUSE_SECONDS,
   retryDelayMs = RETRY_DELAY_MS,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  onProgress,
+  statusLabel,
   sleepFn = sleep,
 }) {
   const requestBody = formatRestRequestBody({ contents, config })
-  const orderedModels = getOrderedModels(models)
   let lastError = null
 
   const postModel = async (model, bodyPayload) => {
     const url = `${GEMINI_REST_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`
-    const response = await fetchWithTimeoutAndRetry(
+    const response = await fetchWithTimeout(
       url,
       {
         method: 'POST',
@@ -382,7 +465,7 @@ async function callGeminiRestWithFallback({
         },
         body: JSON.stringify(bodyPayload),
       },
-      { sleepFn },
+      { timeoutMs },
     )
 
     let data = null
@@ -394,25 +477,38 @@ async function callGeminiRestWithFallback({
     return { response, data }
   }
 
-  const tryModels = async (candidateModels) => {
+  const tryCandidateModels = async (candidateModels) => {
     for (let i = 0; i < candidateModels.length; i += 1) {
       const model = candidateModels[i]
       const hasNext = i < candidateModels.length - 1
 
-      let { response, data } = await postModel(model, requestBody)
+      let response
+      let data
+      try {
+        ;({ response, data } = await postModel(model, requestBody))
 
-      if (
-        !response.ok &&
-        response.status === 400 &&
-        String(data?.error?.message || '')
-          .toLowerCase()
-          .includes('schema') &&
-        requestBody.generationConfig?.responseSchema
-      ) {
-        ;({ response, data } = await postModel(
-          model,
-          buildBodyWithoutSchema(requestBody),
-        ))
+        if (
+          !response.ok &&
+          response.status === 400 &&
+          String(data?.error?.message || '')
+            .toLowerCase()
+            .includes('schema') &&
+          requestBody.generationConfig?.responseSchema
+        ) {
+          ;({ response, data } = await postModel(
+            model,
+            buildBodyWithoutSchema(requestBody),
+          ))
+        }
+      } catch (err) {
+        lastError = err
+        if (stickyWorkingModel === model) {
+          stickyWorkingModel = null
+        }
+        if (hasNext && retryDelayMs > 0) {
+          await sleepFn(retryDelayMs)
+        }
+        continue
       }
 
       if (response.ok) {
@@ -460,42 +556,55 @@ async function callGeminiRestWithFallback({
         stickyWorkingModel = null
       }
 
-      if (hasNext) {
-        if ((status === 503 || status === 429) && retryDelayMs > 0) {
-          await sleepFn(retryDelayMs)
+      if (status === 429) {
+        if (rateLimitPauseSeconds > 0) {
+          await pauseWithCountdown(rateLimitPauseSeconds, onProgress, sleepFn)
+          if (statusLabel) {
+            onProgress?.(statusLabel)
+          }
         }
         continue
       }
+
+      if (hasNext && status === 503 && retryDelayMs > 0) {
+        await sleepFn(retryDelayMs)
+      }
     }
+
     return null
   }
 
-  const primaryResult = await tryModels(orderedModels)
-  if (primaryResult !== null) {
-    return primaryResult
-  }
+  for (let round = 0; round < maxRetryRounds; round += 1) {
+    const orderedModels = getOrderedModels(models)
+    const primaryResult = await tryCandidateModels(orderedModels)
+    if (primaryResult !== null) {
+      return primaryResult
+    }
 
-  // Always check live models on this API key if all primary models failed (handles 404, 503, etc.)
-  if (models === GEMINI_MODELS) {
-    const discovered = await discoverFallbackModels(
-      apiKey,
-      orderedModels,
-      sleepFn,
-    )
-    if (discovered.length > 0) {
-      const discoveredResult = await tryModels(discovered)
-      if (discoveredResult !== null) {
-        return discoveredResult
+    if (models === GEMINI_MODELS) {
+      const discovered = await discoverFallbackModels(apiKey, orderedModels)
+      if (discovered.length > 0) {
+        const discoveredResult = await tryCandidateModels(discovered)
+        if (discoveredResult !== null) {
+          return discoveredResult
+        }
       }
     }
-  }
 
-  // Final brief cooldown retry if all models hit temporary 503 high demand
-  if (lastError?.status === 503 && retryDelayMs > 0) {
-    await sleepFn(1500)
-    const cooldownResult = await tryModels([orderedModels[0]])
-    if (cooldownResult !== null) {
-      return cooldownResult
+    const canRetryAgain =
+      round < maxRetryRounds - 1 &&
+      (lastError?.isTimeout ||
+        lastError?.isNetwork ||
+        lastError?.status === 429 ||
+        lastError?.status === 503 ||
+        (typeof lastError?.status === 'number' && lastError.status >= 500))
+
+    if (!canRetryAgain) {
+      break
+    }
+
+    if (lastError?.status === 503 && retryDelayMs > 0) {
+      await sleepFn(retryDelayMs)
     }
   }
 
@@ -511,6 +620,69 @@ async function callGeminiRestWithFallback({
   throw new Error('Gemini API request failed. Please try again.')
 }
 
+export async function generateBatchesFromIndex({
+  questions,
+  startIndex = 0,
+  language,
+  customLanguage,
+  referenceBook,
+  apiKey,
+  onProgress,
+  onBatchComplete,
+  interBatchDelayMs = INTER_BATCH_DELAY_MS,
+  sleepFn = sleep,
+  ...restOptions
+}) {
+  const trimmedKey = sanitizeApiKey(apiKey || getEffectiveApiKey())
+  if (!trimmedKey) {
+    throw new ApiKeyError('Please enter your Gemini API Key first.')
+  }
+
+  resolveLanguageSelection(language, customLanguage)
+
+  const total = questions.length
+  const completed = []
+
+  for (let start = startIndex; start < total; start += BATCH_SIZE) {
+    const batchEnd = Math.min(start + BATCH_SIZE, total)
+    const statusLabel = `Generating code: ${batchEnd} / ${total}...`
+    onProgress?.(statusLabel)
+
+    const questionsBatch = questions
+      .slice(start, batchEnd)
+      .map((question, offset) => ({
+        number: start + offset + 1,
+        question,
+      }))
+
+    const batchRequest = buildBatchCodeRequest({
+      language,
+      customLanguage,
+      referenceBook,
+      questionsBatch,
+    })
+
+    const rawBatchText = await callGeminiRestWithFallback({
+      ...batchRequest,
+      apiKey: trimmedKey,
+      onProgress,
+      statusLabel,
+      sleepFn,
+      ...restOptions,
+    })
+
+    const parsedBatch = parsePracticalResponse(rawBatchText, questionsBatch)
+    completed.push(...parsedBatch)
+    onBatchComplete?.(parsedBatch, batchEnd)
+
+    if (batchEnd < total && interBatchDelayMs > 0) {
+      await sleepFn(interBatchDelayMs)
+    }
+  }
+
+  return completed
+}
+
 export async function generatePracticalCode({
   language,
   customLanguage,
@@ -520,7 +692,9 @@ export async function generatePracticalCode({
   uploadedFile,
   apiKey,
   onProgress,
+  onQuestionsExtracted,
   onBatchComplete,
+  ...restOptions
 }) {
   const trimmedKey = sanitizeApiKey(apiKey || getEffectiveApiKey())
   if (!trimmedKey) {
@@ -561,97 +735,46 @@ export async function generatePracticalCode({
   // Fast single-call mode for short pasted text (1-2 lines, single question)
   if (inputMode === 'paste' && isSingleShortQuestion(questionsText)) {
     const singleQuestion = normalizeSingleQuestionText(questionsText)
-    onProgress?.('Generating code: 1 / 1...')
+    onQuestionsExtracted?.([singleQuestion])
 
-    const batchQuestion = [{ number: 1, question: singleQuestion }]
-    const batchRequest = buildBatchCodeRequest({
+    return generateBatchesFromIndex({
+      questions: [singleQuestion],
+      startIndex: 0,
       language,
       customLanguage,
       referenceBook,
-      questionsBatch: batchQuestion,
-    })
-
-    const rawText = await callGeminiRestWithFallback({
-      ...batchRequest,
       apiKey: trimmedKey,
+      onProgress,
+      onBatchComplete,
+      ...restOptions,
     })
-
-    const batchPracticals = parsePracticalResponse(rawText, batchQuestion)
-    onBatchComplete?.(batchPracticals)
-    return batchPracticals
   }
 
   // Step 1: Extract ALL questions across all pages
-  onProgress?.('Extracting questions...')
+  const extractStatus = 'Extracting questions...'
+  onProgress?.(extractStatus)
   const rawExtractText = await callGeminiRestWithFallback({
     ...extractRequest,
     apiKey: trimmedKey,
+    onProgress,
+    statusLabel: extractStatus,
+    ...restOptions,
   })
   const questions = parseExtractedQuestions(rawExtractText)
+  onQuestionsExtracted?.(questions)
 
-  // Step 2: Generate code in batches of 5 with 2-way concurrency
-  const total = questions.length
-  const batches = []
-  for (let start = 0; start < total; start += BATCH_SIZE) {
-    const end = Math.min(start + BATCH_SIZE, total)
-    batches.push({
-      batchIndex: batches.length,
-      questionsBatch: questions.slice(start, end).map((question, offset) => ({
-        number: start + offset + 1,
-        question,
-      })),
-    })
-  }
-
-  const completedBatches = new Array(batches.length)
-  let nextBatchCursor = 0
-  let nextEmitCursor = 0
-  let completedQuestions = 0
-
-  onProgress?.(`Generating code: 0 / ${total}...`)
-
-  const runWorker = async () => {
-    while (nextBatchCursor < batches.length) {
-      const current = batches[nextBatchCursor]
-      nextBatchCursor += 1
-
-      const batchRequest = buildBatchCodeRequest({
-        language,
-        customLanguage,
-        referenceBook,
-        questionsBatch: current.questionsBatch,
-      })
-
-      const rawBatchText = await callGeminiRestWithFallback({
-        ...batchRequest,
-        apiKey: trimmedKey,
-      })
-      const parsedBatch = parsePracticalResponse(
-        rawBatchText,
-        current.questionsBatch,
-      )
-
-      completedBatches[current.batchIndex] = parsedBatch
-      completedQuestions += parsedBatch.length
-      onProgress?.(
-        `Generating code: ${Math.min(completedQuestions, total)} / ${total}...`,
-      )
-
-      // Emit contiguous completed batches in exact practical order
-      while (
-        nextEmitCursor < batches.length &&
-        completedBatches[nextEmitCursor]
-      ) {
-        onBatchComplete?.(completedBatches[nextEmitCursor])
-        nextEmitCursor += 1
-      }
-    }
-  }
-
-  const workerCount = Math.min(BATCH_CONCURRENCY, batches.length)
-  await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
-
-  return completedBatches.flat()
+  // Step 2: Generate code in paced batches of 2 questions with 2s delay
+  return generateBatchesFromIndex({
+    questions,
+    startIndex: 0,
+    language,
+    customLanguage,
+    referenceBook,
+    apiKey: trimmedKey,
+    onProgress,
+    onBatchComplete,
+    ...restOptions,
+  })
 }
 
 export async function regenerateSinglePractical({

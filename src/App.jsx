@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { FileText, Settings } from 'lucide-react'
 import InputSection from './components/InputSection'
 import PreviewSection from './components/PreviewSection'
@@ -6,10 +6,15 @@ import SettingsModal from './components/SettingsModal'
 import {
   ApiKeyError,
   clearStoredApiKey,
+  generateBatchesFromIndex,
   generatePracticalCode,
   getEffectiveApiKey,
   getStoredApiKey,
+  loadSavedExtractionState,
+  loadSavedPracticals,
   regenerateSinglePractical,
+  saveExtractionState,
+  savePracticalsToStorage,
   saveStoredApiKey,
 } from './services/gemini'
 
@@ -40,7 +45,12 @@ function App() {
   const [questionsText, setQuestionsText] = useState('')
   const [uploadedFile, setUploadedFile] = useState(null)
 
-  const [generatedPracticals, setGeneratedPracticals] = useState([])
+  const [generatedPracticals, setGeneratedPracticals] = useState(() =>
+    loadSavedPracticals(),
+  )
+  const [extractionState, setExtractionState] = useState(() =>
+    loadSavedExtractionState(),
+  )
   const [currentPracticalIndex, setCurrentPracticalIndex] = useState(0)
   const [isGenerating, setIsGenerating] = useState(false)
   const [generationStatus, setGenerationStatus] = useState('')
@@ -52,6 +62,14 @@ function App() {
   const [storedApiKey, setStoredApiKey] = useState(() => getStoredApiKey())
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
   const [settingsNotice, setSettingsNotice] = useState('')
+
+  useEffect(() => {
+    savePracticalsToStorage(generatedPracticals)
+  }, [generatedPracticals])
+
+  useEffect(() => {
+    saveExtractionState(extractionState)
+  }, [extractionState])
 
   const clearErrorState = () => {
     if (errorMessage) setErrorMessage('')
@@ -131,6 +149,7 @@ function App() {
     setIsGenerating(true)
     setGenerationStatus('Extracting questions...')
     setGeneratedPracticals([])
+    setExtractionState({ questions: [], nextIndex: 0 })
     setCurrentPracticalIndex(0)
 
     try {
@@ -143,8 +162,12 @@ function App() {
         uploadedFile,
         apiKey: currentKey,
         onProgress: (statusText) => setGenerationStatus(statusText),
-        onBatchComplete: (batch) => {
+        onQuestionsExtracted: (questions) => {
+          setExtractionState({ questions, nextIndex: 0 })
+        },
+        onBatchComplete: (batch, nextIndex) => {
           setGeneratedPracticals((prev) => [...prev, ...attachIds(batch)])
+          setExtractionState((prev) => ({ ...prev, nextIndex }))
         },
       })
     } catch (err) {
@@ -163,6 +186,69 @@ function App() {
       setIsGenerating(false)
       setGenerationStatus('')
     }
+  }
+
+  const handleResumeGeneration = async () => {
+    const { questions, nextIndex } = extractionState
+    if (
+      isGenerating ||
+      !Array.isArray(questions) ||
+      nextIndex >= questions.length
+    ) {
+      return
+    }
+
+    clearErrorState()
+
+    const currentKey = getEffectiveApiKey()
+    if (!currentKey) {
+      setStoredApiKey('')
+      openSettingsModal('Please enter your Gemini API Key first.')
+      return
+    }
+
+    setIsGenerating(true)
+    setGenerationStatus(
+      `Resuming code: ${nextIndex + 1} / ${questions.length}...`,
+    )
+
+    try {
+      await generateBatchesFromIndex({
+        questions,
+        startIndex: nextIndex,
+        language,
+        customLanguage,
+        referenceBook,
+        apiKey: currentKey,
+        onProgress: (statusText) => setGenerationStatus(statusText),
+        onBatchComplete: (batch, updatedNextIndex) => {
+          setGeneratedPracticals((prev) => [...prev, ...attachIds(batch)])
+          setExtractionState((prev) => ({
+            ...prev,
+            nextIndex: updatedNextIndex,
+          }))
+        },
+      })
+    } catch (err) {
+      if (err instanceof ApiKeyError) {
+        setIsApiKeyError(true)
+        setErrorMessage(err.message)
+      } else {
+        setIsApiKeyError(false)
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : 'Failed to resume practical generation. Please try again.',
+        )
+      }
+    } finally {
+      setIsGenerating(false)
+      setGenerationStatus('')
+    }
+  }
+
+  const handleDismissResume = () => {
+    setExtractionState({ questions: [], nextIndex: 0 })
   }
 
   const handleUpdatePractical = (id, field, value) => {
@@ -283,6 +369,10 @@ function App() {
         : language
 
   const hasApiKey = Boolean(storedApiKey)
+  const remainingQuestionsCount = Math.max(
+    0,
+    extractionState.questions.length - extractionState.nextIndex,
+  )
 
   return (
     <div className="min-h-screen text-black flex flex-col overflow-x-hidden">
@@ -372,11 +462,14 @@ function App() {
             language={displayLanguage}
             isGenerating={isGenerating}
             generationStatus={generationStatus}
+            remainingCount={remainingQuestionsCount}
             regeneratingId={regeneratingId}
             isExporting={isExporting}
             onUpdatePractical={handleUpdatePractical}
             onDeletePractical={handleDeletePractical}
             onRegeneratePractical={handleRegeneratePractical}
+            onResumeGeneration={handleResumeGeneration}
+            onDismissResume={handleDismissResume}
             onAddPractical={handleAddPractical}
             onDownloadDocx={handleDownloadDocx}
           />

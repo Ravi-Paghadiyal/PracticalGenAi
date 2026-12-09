@@ -7,8 +7,11 @@ export const GEMINI_MODELS = [
 export const GEMINI_MODEL = GEMINI_MODELS[0]
 export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 export const MAX_OUTPUT_TOKENS = 8192
-export const BATCH_SIZE = 5
-export const BATCH_CONCURRENCY = 2
+export const BATCH_SIZE = 2
+export const INTER_BATCH_DELAY_MS = 2000
+export const REQUEST_TIMEOUT_MS = 25000
+export const RATE_LIMIT_PAUSE_SECONDS = 12
+export const MAX_RETRY_ROUNDS = 3
 export const RETRY_DELAY_MS = 800
 
 const AUTO_DETECT_LANGUAGE = 'Auto-Detect (from questions)'

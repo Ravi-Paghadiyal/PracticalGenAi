@@ -10,10 +10,12 @@ import {
   Eye,
   Image as ImageIcon,
   Loader2,
+  Play,
   Plus,
   RefreshCw,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react'
 
 function getCodeRows(code) {
@@ -29,11 +31,14 @@ function PreviewSection({
   language,
   isGenerating,
   generationStatus,
+  remainingCount,
   regeneratingId,
   isExporting,
   onUpdatePractical,
   onDeletePractical,
   onRegeneratePractical,
+  onResumeGeneration,
+  onDismissResume,
   onAddPractical,
   onDownloadDocx,
 }) {
@@ -44,8 +49,7 @@ function PreviewSection({
 
   const hasPracticals = practicals.length > 0
   const isAnyRegenerating = Boolean(regeneratingId)
-  const canDownload =
-    hasPracticals && !isGenerating && !isExporting && !isAnyRegenerating
+  const canDownload = hasPracticals && !isExporting && !isAnyRegenerating
 
   const safeIndex = hasPracticals
     ? Math.min(Math.max(currentIndex, 0), practicals.length - 1)
@@ -193,6 +197,30 @@ function PreviewSection({
               <div className="border-2 border-black bg-[#FFE600] px-3.5 py-2 flex items-center gap-2 font-mono text-xs font-black uppercase text-black shadow-[3px_3px_0px_0px_#000]">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2.5} />
                 <span>{generationStatus || 'Generating code...'}</span>
+              </div>
+            )}
+
+            {!isGenerating && remainingCount > 0 && (
+              <div className="border-2 border-black bg-[#FFF9DB] px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap shadow-[3px_3px_0px_0px_#000]">
+                <button
+                  type="button"
+                  onClick={onResumeGeneration}
+                  className="inline-flex items-center gap-1.5 border-2 border-black bg-[#FFE600] hover:bg-[#FFD000] px-3 py-1.5 font-mono text-xs font-black uppercase text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
+                >
+                  <Play className="h-3.5 w-3.5" strokeWidth={2.5} />
+                  <span>Resume Generation ({remainingCount} left)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onDismissResume}
+                  aria-label="Dismiss remaining queue"
+                  title="Dismiss remaining questions"
+                  className="inline-flex items-center gap-1 border-2 border-black bg-white hover:bg-[#FF6B6B] px-2 py-1 font-mono text-[11px] font-bold uppercase text-black transition-colors cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" strokeWidth={2.5} />
+                  <span className="hidden sm:inline">Dismiss</span>
+                </button>
               </div>
             )}
 
@@ -526,26 +554,51 @@ function PreviewSection({
             </button>
           </div>
         ) : (
-          <div className="border-2 border-dashed border-black bg-[#FFFDF7] p-6 sm:p-8 min-h-[460px] flex flex-col items-center justify-center text-center">
-            <div className="mb-3 flex h-11 w-11 items-center justify-center border-2 border-black bg-[#FFE600] text-black shadow-[3px_3px_0px_0px_#000]">
-              <Sparkles className="h-5 w-5" strokeWidth={2.5} />
-            </div>
-            <h3 className="text-sm font-black uppercase tracking-wide text-black">
-              No Practicals Generated Yet
-            </h3>
-            <p className="mt-1.5 max-w-sm text-xs font-medium leading-relaxed text-neutral-700">
-              Generate practical solutions from your questions on the left, or
-              add a practical card manually to get started.
-            </p>
+          <div className="space-y-4">
+            {remainingCount > 0 && (
+              <div className="border-2 border-black bg-[#FFF9DB] px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap shadow-[3px_3px_0px_0px_#000]">
+                <button
+                  type="button"
+                  onClick={onResumeGeneration}
+                  className="inline-flex items-center gap-1.5 border-2 border-black bg-[#FFE600] hover:bg-[#FFD000] px-3 py-1.5 font-mono text-xs font-black uppercase text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
+                >
+                  <Play className="h-3.5 w-3.5" strokeWidth={2.5} />
+                  <span>Resume Generation ({remainingCount} left)</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={onAddPractical}
-              className="mt-5 inline-flex items-center gap-1.5 border-2 border-black bg-white hover:bg-[#FFE600] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-[3px_3px_0px_0px_#000] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" strokeWidth={2.5} />
-              <span>Add New Practical Manually</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={onDismissResume}
+                  aria-label="Dismiss remaining queue"
+                  className="inline-flex items-center gap-1 border-2 border-black bg-white hover:bg-[#FF6B6B] px-2 py-1 font-mono text-[11px] font-bold uppercase text-black transition-colors cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" strokeWidth={2.5} />
+                  <span className="hidden sm:inline">Dismiss</span>
+                </button>
+              </div>
+            )}
+
+            <div className="border-2 border-dashed border-black bg-[#FFFDF7] p-6 sm:p-8 min-h-[460px] flex flex-col items-center justify-center text-center">
+              <div className="mb-3 flex h-11 w-11 items-center justify-center border-2 border-black bg-[#FFE600] text-black shadow-[3px_3px_0px_0px_#000]">
+                <Sparkles className="h-5 w-5" strokeWidth={2.5} />
+              </div>
+              <h3 className="text-sm font-black uppercase tracking-wide text-black">
+                No Practicals Generated Yet
+              </h3>
+              <p className="mt-1.5 max-w-sm text-xs font-medium leading-relaxed text-neutral-700">
+                Generate practical solutions from your questions on the left, or
+                add a practical card manually to get started.
+              </p>
+
+              <button
+                type="button"
+                onClick={onAddPractical}
+                className="mt-5 inline-flex items-center gap-1.5 border-2 border-black bg-white hover:bg-[#FFE600] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-[3px_3px_0px_0px_#000] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={2.5} />
+                <span>Add New Practical Manually</span>
+              </button>
+            </div>
           </div>
         )}
       </div>
