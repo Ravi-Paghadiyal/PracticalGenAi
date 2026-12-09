@@ -24,6 +24,7 @@ const IMAGE_COMPRESS_THRESHOLD_BYTES = 500 * 1024
 const IMAGE_MAX_DIMENSION = 1600
 
 let stickyWorkingModel = null
+let cachedDiscoveredModels = null
 
 export class ApiKeyError extends Error {
   constructor(message) {
@@ -38,6 +39,7 @@ function sanitizeApiKey(key) {
 
 export function resetModelCache() {
   stickyWorkingModel = null
+  cachedDiscoveredModels = null
 }
 
 export function getStoredApiKey() {
@@ -276,7 +278,7 @@ async function fetchWithTimeoutAndRetry(
 }
 
 function getOrderedModels(baseModels) {
-  if (!stickyWorkingModel || !baseModels.includes(stickyWorkingModel)) {
+  if (!stickyWorkingModel) {
     return baseModels
   }
   return [
@@ -285,7 +287,24 @@ function getOrderedModels(baseModels) {
   ]
 }
 
+const EXCLUDED_DISCOVERY_KEYWORDS = [
+  'embedding',
+  'imagen',
+  'tts',
+  'audio',
+  'robotics',
+  'computer-use',
+  'veo',
+  'lyria',
+  'aqa',
+]
+
 async function discoverFallbackModels(apiKey, excludedModels, sleepFn) {
+  if (Array.isArray(cachedDiscoveredModels)) {
+    const excluded = new Set(excludedModels)
+    return cachedDiscoveredModels.filter((m) => !excluded.has(m))
+  }
+
   try {
     const url = `${GEMINI_REST_BASE}?key=${encodeURIComponent(apiKey)}`
     const response = await fetchWithTimeoutAndRetry(
@@ -296,9 +315,8 @@ async function discoverFallbackModels(apiKey, excludedModels, sleepFn) {
     if (!response.ok) return []
     const data = await response.json()
     const list = Array.isArray(data?.models) ? data.models : []
-    const excluded = new Set(excludedModels)
 
-    return list
+    const discovered = list
       .filter(
         (m) =>
           Array.isArray(m?.supportedGenerationMethods) &&
@@ -308,19 +326,36 @@ async function discoverFallbackModels(apiKey, excludedModels, sleepFn) {
       .filter(
         (name) =>
           name &&
-          !excluded.has(name) &&
           name.includes('gemini') &&
-          !name.includes('embedding') &&
-          !name.includes('imagen'),
+          !EXCLUDED_DISCOVERY_KEYWORDS.some((kw) => name.includes(kw)),
       )
       .sort((a, b) => {
         const score = (n) =>
-          (n.includes('flash-lite') ? 0 : n.includes('flash') ? 1 : 2)
+          n.includes('flash-lite')
+            ? 0
+            : n.includes('flash')
+              ? 1
+              : n.includes('pro')
+                ? 3
+                : 2
         return score(a) - score(b)
       })
-      .slice(0, 2)
+      .slice(0, 6)
+
+    cachedDiscoveredModels = discovered
+    const excluded = new Set(excludedModels)
+    return discovered.filter((m) => !excluded.has(m))
   } catch {
     return []
+  }
+}
+
+function buildBodyWithoutSchema(requestBody) {
+  const { responseSchema: _omit, ...restGenConfig } =
+    requestBody.generationConfig || {}
+  return {
+    ...requestBody,
+    generationConfig: restGenConfig,
   }
 }
 
@@ -335,31 +370,49 @@ async function callGeminiRestWithFallback({
   const requestBody = formatRestRequestBody({ contents, config })
   const orderedModels = getOrderedModels(models)
   let lastError = null
-  let saw404 = false
+
+  const postModel = async (model, bodyPayload) => {
+    const url = `${GEMINI_REST_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`
+    const response = await fetchWithTimeoutAndRetry(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(bodyPayload),
+      },
+      { sleepFn },
+    )
+
+    let data = null
+    try {
+      data = await response.json()
+    } catch {
+      data = null
+    }
+    return { response, data }
+  }
 
   const tryModels = async (candidateModels) => {
     for (let i = 0; i < candidateModels.length; i += 1) {
       const model = candidateModels[i]
       const hasNext = i < candidateModels.length - 1
-      const url = `${GEMINI_REST_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`
 
-      const response = await fetchWithTimeoutAndRetry(
-        url,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(requestBody),
-        },
-        { sleepFn },
-      )
+      let { response, data } = await postModel(model, requestBody)
 
-      let data = null
-      try {
-        data = await response.json()
-      } catch {
-        data = null
+      if (
+        !response.ok &&
+        response.status === 400 &&
+        String(data?.error?.message || '')
+          .toLowerCase()
+          .includes('schema') &&
+        requestBody.generationConfig?.responseSchema
+      ) {
+        ;({ response, data } = await postModel(
+          model,
+          buildBodyWithoutSchema(requestBody),
+        ))
       }
 
       if (response.ok) {
@@ -388,9 +441,6 @@ async function callGeminiRestWithFallback({
         data?.error?.message ||
         `Gemini API request failed with status ${response.status}.`
       const status = response.status
-      if (status === 404) {
-        saw404 = true
-      }
 
       const err = new Error(
         String(rawMessage).includes(String(status))
@@ -425,8 +475,8 @@ async function callGeminiRestWithFallback({
     return primaryResult
   }
 
-  // If models returned 404 on this account/region, discover live models once and retry
-  if (saw404 && models === GEMINI_MODELS) {
+  // Always check live models on this API key if all primary models failed (handles 404, 503, etc.)
+  if (models === GEMINI_MODELS) {
     const discovered = await discoverFallbackModels(
       apiKey,
       orderedModels,
@@ -437,6 +487,15 @@ async function callGeminiRestWithFallback({
       if (discoveredResult !== null) {
         return discoveredResult
       }
+    }
+  }
+
+  // Final brief cooldown retry if all models hit temporary 503 high demand
+  if (lastError?.status === 503 && retryDelayMs > 0) {
+    await sleepFn(1500)
+    const cooldownResult = await tryModels([orderedModels[0]])
+    if (cooldownResult !== null) {
+      return cooldownResult
     }
   }
 
