@@ -1,4 +1,6 @@
 import {
+  ChevronLeft,
+  ChevronRight,
   Code2,
   Download,
   Eye,
@@ -16,9 +18,12 @@ function getCodeRows(code) {
 
 function PreviewSection({
   practicals,
+  currentIndex,
+  onChangeIndex,
   headerDetails,
   language,
   isGenerating,
+  generationStatus,
   isExporting,
   onUpdatePractical,
   onDeletePractical,
@@ -27,6 +32,26 @@ function PreviewSection({
 }) {
   const hasPracticals = practicals.length > 0
   const canDownload = hasPracticals && !isGenerating && !isExporting
+
+  const safeIndex = hasPracticals
+    ? Math.min(Math.max(currentIndex, 0), practicals.length - 1)
+    : 0
+  const currentItem = hasPracticals ? practicals[safeIndex] : null
+
+  const isFirst = safeIndex <= 0
+  const isLast = safeIndex >= practicals.length - 1
+
+  const handlePrevious = () => {
+    if (!isFirst) {
+      onChangeIndex(safeIndex - 1)
+    }
+  }
+
+  const handleNext = () => {
+    if (!isLast) {
+      onChangeIndex(safeIndex + 1)
+    }
+  }
 
   return (
     <section
@@ -45,8 +70,7 @@ function PreviewSection({
           </h2>
           {hasPracticals && (
             <span className="inline-flex items-center border-2 border-black bg-white px-2 py-0.5 font-mono text-[11px] font-bold uppercase text-black">
-              {practicals.length}{' '}
-              {practicals.length === 1 ? 'practical' : 'practicals'}
+              {practicals.length} Total
             </span>
           )}
         </div>
@@ -77,7 +101,7 @@ function PreviewSection({
 
       {/* Panel Body */}
       <div className="p-5 sm:p-6">
-        {isGenerating ? (
+        {isGenerating && !hasPracticals ? (
           <div className="border-2 border-dashed border-black bg-[#FFFDF7] p-6 sm:p-8 min-h-[460px] flex flex-col items-center justify-center text-center">
             <div className="mb-4 flex h-12 w-12 items-center justify-center border-2 border-black bg-[#FFE600] shadow-[3px_3px_0px_0px_#000]">
               <Loader2
@@ -86,16 +110,22 @@ function PreviewSection({
               />
             </div>
             <h3 className="text-sm font-black uppercase tracking-wide text-black">
-              Generating{' '}
-              {language === 'Auto-Detected' ? '' : `${language} `}Practical
-              Code...
+              {generationStatus ||
+                `Generating ${language === 'Auto-Detected' ? '' : `${language} `}Practical Code...`}
             </h3>
             <p className="mt-1.5 max-w-xs text-xs font-medium leading-relaxed text-neutral-700">
-              Extracting questions and preparing clean lab-exam solutions.
+              Extracting all questions and generating full multi-line solutions
+              in small batches.
             </p>
           </div>
-        ) : hasPracticals ? (
-          <div className="space-y-5">
+        ) : hasPracticals && currentItem ? (
+          <div className="space-y-4">
+            {isGenerating && (
+              <div className="border-2 border-black bg-[#FFE600] px-3.5 py-2 flex items-center gap-2 font-mono text-xs font-black uppercase text-black shadow-[3px_3px_0px_0px_#000]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2.5} />
+                <span>{generationStatus || 'Generating code...'}</span>
+              </div>
+            )}
             {/* Optional Header Summary */}
             {(headerDetails.subjectName ||
               headerDetails.studentName ||
@@ -134,111 +164,174 @@ function PreviewSection({
               </div>
             )}
 
-            {/* Practical Cards */}
-            {practicals.map((item, index) => (
-              <article
-                key={item.id}
-                className="border-2 border-black bg-white shadow-[4px_4px_0px_0px_#000]"
+            {/* Pagination Bar */}
+            <nav
+              aria-label="Practical pagination"
+              className="border-2 border-black bg-[#F4F4F0] px-3 py-2.5 flex items-center justify-between gap-2 flex-wrap shadow-[3px_3px_0px_0px_#000]"
+            >
+              <button
+                type="button"
+                disabled={isFirst}
+                onClick={handlePrevious}
+                className={`inline-flex items-center gap-1 border-2 px-3 py-1.5 font-mono text-xs font-bold uppercase transition-all ${
+                  isFirst
+                    ? 'border-neutral-400 bg-neutral-200 text-neutral-500 cursor-not-allowed'
+                    : 'border-black bg-white hover:bg-[#FFE600] text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none cursor-pointer'
+                }`}
               >
-                {/* Card Header: Practical Number & Delete */}
-                <div className="px-4 py-2.5 border-b-2 border-black bg-[#F4F4F0] flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <label
-                      htmlFor={`practical-num-${item.id}`}
-                      className="font-mono text-xs font-bold uppercase text-black"
-                    >
-                      Practical #
-                    </label>
-                    <input
-                      id={`practical-num-${item.id}`}
-                      type="number"
-                      min="1"
-                      value={item.number}
-                      onChange={(e) => {
-                        const val = e.target.value
-                        onUpdatePractical(
-                          item.id,
-                          'number',
-                          val === '' ? '' : Number(val),
-                        )
-                      }}
-                      aria-label={`Practical number for item ${index + 1}`}
-                      className="w-16 border-2 border-black bg-white px-2 py-1 font-mono text-xs font-bold text-black focus:bg-[#FFFDF0] focus:outline-none focus:shadow-[2px_2px_0px_0px_#000]"
-                    />
-                  </div>
+                <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2.5} />
+                <span>Previous</span>
+              </button>
 
-                  <button
-                    type="button"
-                    onClick={() => onDeletePractical(item.id)}
-                    aria-label={`Delete practical ${item.number || index + 1}`}
-                    className="inline-flex items-center gap-1 border-2 border-black bg-white hover:bg-[#FF6B6B] px-2.5 py-1 font-mono text-xs font-bold uppercase text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
+              <div className="flex items-center gap-2">
+                <span className="border-2 border-black bg-[#FFE600] px-2.5 py-1 font-mono text-xs font-black uppercase text-black">
+                  Practical {safeIndex + 1} of {practicals.length}
+                </span>
+
+                {practicals.length > 1 && (
+                  <label className="sr-only" htmlFor="practical-jump-select">
+                    Jump to practical
+                  </label>
+                )}
+                {practicals.length > 1 && (
+                  <select
+                    id="practical-jump-select"
+                    aria-label="Jump to practical"
+                    value={safeIndex}
+                    onChange={(e) => onChangeIndex(Number(e.target.value))}
+                    className="border-2 border-black bg-white px-2 py-1 font-mono text-xs font-bold text-black focus:bg-[#FFFDF0] focus:outline-none cursor-pointer"
                   >
-                    <Trash2 className="h-3.5 w-3.5" strokeWidth={2.5} />
-                    <span>Delete</span>
-                  </button>
+                    {practicals.map((p, idx) => (
+                      <option key={p.id} value={idx}>
+                        #{p.number || idx + 1}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={isLast}
+                onClick={handleNext}
+                className={`inline-flex items-center gap-1 border-2 px-3 py-1.5 font-mono text-xs font-bold uppercase transition-all ${
+                  isLast
+                    ? 'border-neutral-400 bg-neutral-200 text-neutral-500 cursor-not-allowed'
+                    : 'border-black bg-white hover:bg-[#FFE600] text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none cursor-pointer'
+                }`}
+              >
+                <span>Next</span>
+                <ChevronRight className="h-3.5 w-3.5" strokeWidth={2.5} />
+              </button>
+            </nav>
+
+            {/* Single Active Practical Card */}
+            <article
+              key={currentItem.id}
+              className="border-2 border-black bg-white shadow-[4px_4px_0px_0px_#000]"
+            >
+              {/* Card Header: Practical Number & Delete */}
+              <div className="px-4 py-2.5 border-b-2 border-black bg-[#F4F4F0] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor={`practical-num-${currentItem.id}`}
+                    className="font-mono text-xs font-bold uppercase text-black"
+                  >
+                    Practical #
+                  </label>
+                  <input
+                    id={`practical-num-${currentItem.id}`}
+                    type="number"
+                    min="1"
+                    value={currentItem.number}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      onUpdatePractical(
+                        currentItem.id,
+                        'number',
+                        val === '' ? '' : Number(val),
+                      )
+                    }}
+                    aria-label={`Practical number for item ${safeIndex + 1}`}
+                    className="w-16 border-2 border-black bg-white px-2 py-1 font-mono text-xs font-bold text-black focus:bg-[#FFFDF0] focus:outline-none focus:shadow-[2px_2px_0px_0px_#000]"
+                  />
                 </div>
 
-                <div className="p-4 space-y-4">
-                  {/* 1. Editable Question Title */}
-                  <div>
+                <button
+                  type="button"
+                  onClick={() => onDeletePractical(currentItem.id)}
+                  aria-label={`Delete practical ${currentItem.number || safeIndex + 1}`}
+                  className="inline-flex items-center gap-1 border-2 border-black bg-white hover:bg-[#FF6B6B] px-2.5 py-1 font-mono text-xs font-bold uppercase text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={2.5} />
+                  <span>Delete</span>
+                </button>
+              </div>
+
+              <div className="p-4 space-y-4">
+                {/* 1. Editable Question Title */}
+                <div>
+                  <label
+                    htmlFor={`practical-question-${currentItem.id}`}
+                    className="block font-mono text-[11px] font-bold uppercase tracking-wider text-black mb-1.5"
+                  >
+                    Question
+                  </label>
+                  <textarea
+                    id={`practical-question-${currentItem.id}`}
+                    rows={2}
+                    value={currentItem.question}
+                    onChange={(e) =>
+                      onUpdatePractical(
+                        currentItem.id,
+                        'question',
+                        e.target.value,
+                      )
+                    }
+                    placeholder="Enter practical question..."
+                    className="w-full border-2 border-black bg-white px-3 py-2 text-sm font-bold leading-relaxed text-black placeholder:text-neutral-400 focus:bg-[#FFFDF0] focus:outline-none focus:shadow-[3px_3px_0px_0px_#000] transition-shadow resize-y"
+                  />
+                </div>
+
+                {/* 2. Editable Code Block */}
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
                     <label
-                      htmlFor={`practical-question-${item.id}`}
-                      className="block font-mono text-[11px] font-bold uppercase tracking-wider text-black mb-1.5"
+                      htmlFor={`practical-code-${currentItem.id}`}
+                      className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-black"
                     >
-                      Question
+                      <Code2 className="h-3.5 w-3.5" strokeWidth={2.5} />
+                      <span>Code</span>
                     </label>
-                    <textarea
-                      id={`practical-question-${item.id}`}
-                      rows={2}
-                      value={item.question}
-                      onChange={(e) =>
-                        onUpdatePractical(item.id, 'question', e.target.value)
-                      }
-                      placeholder="Enter practical question..."
-                      className="w-full border-2 border-black bg-white px-3 py-2 text-sm font-bold leading-relaxed text-black placeholder:text-neutral-400 focus:bg-[#FFFDF0] focus:outline-none focus:shadow-[3px_3px_0px_0px_#000] transition-shadow resize-y"
-                    />
+                    <span className="border border-black bg-[#FFE600] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-black">
+                      {language}
+                    </span>
                   </div>
-
-                  {/* 2. Editable Code Block */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label
-                        htmlFor={`practical-code-${item.id}`}
-                        className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-black"
-                      >
-                        <Code2 className="h-3.5 w-3.5" strokeWidth={2.5} />
-                        <span>Code</span>
-                      </label>
-                      <span className="border border-black bg-[#FFE600] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-black">
-                        {language}
-                      </span>
-                    </div>
-                    <textarea
-                      id={`practical-code-${item.id}`}
-                      rows={getCodeRows(item.code)}
-                      spellCheck={false}
-                      value={item.code}
-                      onChange={(e) =>
-                        onUpdatePractical(item.id, 'code', e.target.value)
-                      }
-                      placeholder="Write or paste code here..."
-                      className="w-full border-2 border-black bg-[#FFFDF5] px-3.5 py-2.5 font-mono text-xs sm:text-[13px] leading-relaxed text-black placeholder:text-neutral-400 focus:bg-white focus:outline-none focus:shadow-[3px_3px_0px_0px_#000] transition-shadow resize-y"
-                    />
-                  </div>
-
-                  {/* 4. Output Screenshot Placeholder Box */}
-                  <div className="border-2 border-dashed border-black bg-[#F4F4F0] px-4 py-5 flex flex-col items-center justify-center text-center gap-1.5">
-                    <ImageIcon
-                      className="h-4 w-4 text-neutral-700"
-                      strokeWidth={2.5}
-                    />
-                    <p className="font-mono text-xs font-bold text-neutral-700">
-                      [ Output Screenshot Box will be added here in Word file ]
-                    </p>
-                  </div>
+                  <textarea
+                    id={`practical-code-${currentItem.id}`}
+                    rows={getCodeRows(currentItem.code)}
+                    spellCheck={false}
+                    value={currentItem.code}
+                    onChange={(e) =>
+                      onUpdatePractical(currentItem.id, 'code', e.target.value)
+                    }
+                    placeholder="Write or paste code here..."
+                    className="w-full border-2 border-black bg-[#FFFDF5] px-3.5 py-2.5 font-mono text-xs sm:text-[13px] leading-relaxed text-black placeholder:text-neutral-400 focus:bg-white focus:outline-none focus:shadow-[3px_3px_0px_0px_#000] transition-shadow resize-y"
+                  />
                 </div>
-              </article>
-            ))}
+
+                {/* 4. Output Screenshot Placeholder Box */}
+                <div className="border-2 border-dashed border-black bg-[#F4F4F0] px-4 py-5 flex flex-col items-center justify-center text-center gap-1.5">
+                  <ImageIcon
+                    className="h-4 w-4 text-neutral-700"
+                    strokeWidth={2.5}
+                  />
+                  <p className="font-mono text-xs font-bold text-neutral-700">
+                    [ Output Screenshot Box will be added here in Word file ]
+                  </p>
+                </div>
+              </div>
+            </article>
 
             {/* 3. Add New Practical Manually Button */}
             <button

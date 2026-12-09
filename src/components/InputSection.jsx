@@ -68,7 +68,10 @@ function InputSection({
   onRemoveFile,
   onGenerate,
   isGenerating,
+  generationStatus,
   errorMessage,
+  isApiKeyError,
+  onOpenSettings,
 }) {
   const [isDragging, setIsDragging] = useState(false)
   const [fileError, setFileError] = useState('')
@@ -420,10 +423,26 @@ function InputSection({
         {errorMessage && (
           <div
             role="alert"
-            className="flex items-start gap-2.5 border-2 border-black bg-[#FF6B6B] px-3.5 py-2.5 text-xs font-bold text-black shadow-[3px_3px_0px_0px_#000]"
+            className="flex flex-col gap-2.5 border-2 border-black bg-[#FF6B6B] px-3.5 py-2.5 text-xs font-bold text-black shadow-[3px_3px_0px_0px_#000]"
           >
-            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={2.5} />
-            <p className="leading-relaxed">{errorMessage}</p>
+            <div className="flex items-start gap-2.5">
+              <AlertCircle
+                className="h-4 w-4 shrink-0 mt-0.5"
+                strokeWidth={2.5}
+              />
+              <p className="leading-relaxed">{errorMessage}</p>
+            </div>
+            {isApiKeyError && (
+              <div>
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="inline-flex items-center gap-1.5 border-2 border-black bg-white hover:bg-[#FFE600] px-2.5 py-1 font-mono text-[11px] font-black uppercase text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
+                >
+                  Open Settings
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -436,7 +455,7 @@ function InputSection({
           {isGenerating ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2.5} />
-              <span>Generating Practical Code...</span>
+              <span>{generationStatus || 'Generating Practical Code...'}</span>
             </>
           ) : (
             <>

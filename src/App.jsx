@@ -1,8 +1,15 @@
 import { useState } from 'react'
-import { FileText } from 'lucide-react'
+import { FileText, Settings } from 'lucide-react'
 import InputSection from './components/InputSection'
 import PreviewSection from './components/PreviewSection'
-import { generatePracticalCode } from './services/gemini'
+import SettingsModal from './components/SettingsModal'
+import {
+  ApiKeyError,
+  clearStoredApiKey,
+  generatePracticalCode,
+  getStoredApiKey,
+  saveStoredApiKey,
+} from './services/gemini'
 
 let fallbackIdCounter = 0
 
@@ -34,9 +41,21 @@ function App() {
   const [uploadedFile, setUploadedFile] = useState(null)
 
   const [generatedPracticals, setGeneratedPracticals] = useState([])
+  const [currentPracticalIndex, setCurrentPracticalIndex] = useState(0)
   const [isGenerating, setIsGenerating] = useState(false)
+  const [generationStatus, setGenerationStatus] = useState('')
   const [isExporting, setIsExporting] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
+  const [isApiKeyError, setIsApiKeyError] = useState(false)
+
+  const [storedApiKey, setStoredApiKey] = useState(() => getStoredApiKey())
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false)
+  const [settingsNotice, setSettingsNotice] = useState('')
+
+  const clearErrorState = () => {
+    if (errorMessage) setErrorMessage('')
+    if (isApiKeyError) setIsApiKeyError(false)
+  }
 
   const handleHeaderChange = (field, value) => {
     setHeaderDetails((prev) => ({
@@ -46,56 +65,101 @@ function App() {
   }
 
   const handleLanguageChange = (nextLanguage) => {
-    setErrorMessage('')
+    clearErrorState()
     setLanguage(nextLanguage)
   }
 
   const handleCustomLanguageChange = (nextCustom) => {
-    if (errorMessage) setErrorMessage('')
+    clearErrorState()
     setCustomLanguage(nextCustom)
   }
 
   const handleInputModeChange = (nextMode) => {
-    setErrorMessage('')
+    clearErrorState()
     setInputMode(nextMode)
   }
 
   const handleQuestionsTextChange = (nextText) => {
-    if (errorMessage) setErrorMessage('')
+    clearErrorState()
     setQuestionsText(nextText)
   }
 
   const handleFileUpload = (file) => {
-    setErrorMessage('')
+    clearErrorState()
     setUploadedFile(file)
   }
 
   const handleRemoveFile = () => {
-    setErrorMessage('')
+    clearErrorState()
     setUploadedFile(null)
   }
 
+  const openSettingsModal = (notice = '') => {
+    setSettingsNotice(notice)
+    setIsSettingsOpen(true)
+  }
+
+  const closeSettingsModal = () => {
+    setIsSettingsOpen(false)
+    setSettingsNotice('')
+  }
+
+  const handleSaveApiKey = (newKey) => {
+    const saved = saveStoredApiKey(newKey)
+    setStoredApiKey(saved)
+    clearErrorState()
+    closeSettingsModal()
+  }
+
+  const handleClearApiKey = () => {
+    clearStoredApiKey()
+    setStoredApiKey('')
+    setSettingsNotice('')
+  }
+
   const handleGenerate = async () => {
-    setErrorMessage('')
+    clearErrorState()
+
+    const currentKey = getStoredApiKey()
+    if (!currentKey) {
+      setStoredApiKey('')
+      openSettingsModal('Please enter your Gemini API Key first.')
+      return
+    }
+
     setIsGenerating(true)
+    setGenerationStatus('Extracting questions...')
+    setGeneratedPracticals([])
+    setCurrentPracticalIndex(0)
 
     try {
-      const results = await generatePracticalCode({
+      await generatePracticalCode({
         language,
         customLanguage,
         inputMode,
         questionsText,
         uploadedFile,
+        apiKey: currentKey,
+        onProgress: (statusText) => setGenerationStatus(statusText),
+        onBatchComplete: (batch) => {
+          setGeneratedPracticals((prev) => [...prev, ...attachIds(batch)])
+        },
       })
-      setGeneratedPracticals(attachIds(results))
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error
-          ? err.message
-          : 'Failed to generate practical code. Please try again.',
-      )
+      if (err instanceof ApiKeyError) {
+        setIsApiKeyError(true)
+        setErrorMessage(err.message)
+      } else {
+        setIsApiKeyError(false)
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : 'Failed to generate practical code. Please try again.',
+        )
+      }
     } finally {
       setIsGenerating(false)
+      setGenerationStatus('')
     }
   }
 
@@ -106,30 +170,43 @@ function App() {
   }
 
   const handleDeletePractical = (id) => {
-    setGeneratedPracticals((prev) => prev.filter((item) => item.id !== id))
+    const deleteIdx = generatedPracticals.findIndex((item) => item.id === id)
+    if (deleteIdx === -1) return
+
+    const nextPracticals = generatedPracticals.filter((item) => item.id !== id)
+    setGeneratedPracticals(nextPracticals)
+
+    if (nextPracticals.length === 0) {
+      setCurrentPracticalIndex(0)
+    } else if (deleteIdx < currentPracticalIndex) {
+      setCurrentPracticalIndex((prev) => Math.max(0, prev - 1))
+    } else if (currentPracticalIndex >= nextPracticals.length) {
+      setCurrentPracticalIndex(nextPracticals.length - 1)
+    }
   }
 
   const handleAddPractical = () => {
-    setGeneratedPracticals((prev) => {
-      const maxNumber = prev.reduce((max, item) => {
-        const num = Number(item.number)
-        return Number.isFinite(num) && num > max ? num : max
-      }, 0)
+    const maxNumber = generatedPracticals.reduce((max, item) => {
+      const num = Number(item.number)
+      return Number.isFinite(num) && num > max ? num : max
+    }, 0)
 
-      return [
-        ...prev,
-        {
-          id: createPracticalId(),
-          number: maxNumber + 1,
-          question: '',
-          code: '',
-        },
-      ]
-    })
+    const nextPracticals = [
+      ...generatedPracticals,
+      {
+        id: createPracticalId(),
+        number: maxNumber + 1,
+        question: '',
+        code: '',
+      },
+    ]
+
+    setGeneratedPracticals(nextPracticals)
+    setCurrentPracticalIndex(nextPracticals.length - 1)
   }
 
   const handleDownloadDocx = async () => {
-    setErrorMessage('')
+    clearErrorState()
     setIsExporting(true)
 
     try {
@@ -156,11 +233,13 @@ function App() {
         ? 'Auto-Detected'
         : language
 
+  const hasApiKey = Boolean(storedApiKey)
+
   return (
     <div className="min-h-screen text-black flex flex-col">
       {/* Top Navbar */}
       <header className="sticky top-0 z-10 h-16 bg-[#FFFDF7] border-b-2 border-black">
-        <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+        <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center border-2 border-black bg-[#FFE600] text-black shadow-[3px_3px_0px_0px_#000]">
               <FileText className="h-4 w-4" strokeWidth={2.5} />
@@ -169,15 +248,40 @@ function App() {
               <span className="text-lg font-black uppercase tracking-tight text-black">
                 PracticalGen
               </span>
-              <span className="inline-flex items-center border-2 border-black bg-[#A5F3FC] px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase text-black shadow-[2px_2px_0px_0px_#000]">
+              <span className="hidden sm:inline-flex items-center border-2 border-black bg-[#A5F3FC] px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase text-black shadow-[2px_2px_0px_0px_#000]">
                 Word File Builder
               </span>
             </div>
           </div>
 
-          <div className="hidden sm:inline-flex items-center gap-2 border-2 border-black bg-[#BEF264] px-2.5 py-1 font-mono text-[11px] font-bold uppercase text-black shadow-[2px_2px_0px_0px_#000]">
-            <span className="inline-block h-2 w-2 bg-black" />
-            <span>Workspace Ready</span>
+          <div className="flex items-center gap-2.5">
+            <div className="hidden md:inline-flex items-center gap-2 border-2 border-black bg-[#BEF264] px-2.5 py-1 font-mono text-[11px] font-bold uppercase text-black shadow-[2px_2px_0px_0px_#000]">
+              <span className="inline-block h-2 w-2 bg-black" />
+              <span>Workspace Ready</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => openSettingsModal('')}
+              aria-label="Open API Settings"
+              className="inline-flex items-center gap-2 border-2 border-black bg-white hover:bg-[#FFE600] px-3 py-1.5 font-mono text-[11px] font-bold uppercase text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
+            >
+              <Settings className="h-3.5 w-3.5" strokeWidth={2.5} />
+              <span>Settings</span>
+              <span
+                title={hasApiKey ? 'Gemini API Key Saved' : 'No API Key Saved'}
+                className="inline-flex items-center gap-1"
+              >
+                <span
+                  className={`inline-block h-2 w-2 rounded-full border border-black ${
+                    hasApiKey ? 'bg-emerald-500' : 'bg-red-500'
+                  }`}
+                />
+                <span className="hidden sm:inline text-[10px]">
+                  {hasApiKey ? 'Key Saved' : 'No Key'}
+                </span>
+              </span>
+            </button>
           </div>
         </div>
       </header>
@@ -202,15 +306,21 @@ function App() {
             onRemoveFile={handleRemoveFile}
             onGenerate={handleGenerate}
             isGenerating={isGenerating}
+            generationStatus={generationStatus}
             errorMessage={errorMessage}
+            isApiKeyError={isApiKeyError}
+            onOpenSettings={() => openSettingsModal('')}
           />
 
           {/* Right / Bottom Panel: Preview & Export Section */}
           <PreviewSection
             practicals={generatedPracticals}
+            currentIndex={currentPracticalIndex}
+            onChangeIndex={setCurrentPracticalIndex}
             headerDetails={headerDetails}
             language={displayLanguage}
             isGenerating={isGenerating}
+            generationStatus={generationStatus}
             isExporting={isExporting}
             onUpdatePractical={handleUpdatePractical}
             onDeletePractical={handleDeletePractical}
@@ -219,6 +329,17 @@ function App() {
           />
         </div>
       </main>
+
+      {/* Settings Modal */}
+      {isSettingsOpen && (
+        <SettingsModal
+          storedApiKey={storedApiKey}
+          noticeMessage={settingsNotice}
+          onClose={closeSettingsModal}
+          onSaveKey={handleSaveApiKey}
+          onClearKey={handleClearApiKey}
+        />
+      )}
     </div>
   )
 }

@@ -1,10 +1,68 @@
 import {
-  buildGenerateRequest,
+  BATCH_SIZE,
+  buildBatchCodeRequest,
+  buildExtractQuestionsRequest,
   GEMINI_MODEL,
   MAX_UPLOAD_BYTES,
+  parseExtractedQuestions,
   parsePracticalResponse,
+  resolveLanguageSelection,
   ValidationError,
 } from '../shared/practicalPrompt'
+
+export const API_KEY_STORAGE_KEY = 'practicalgen_gemini_api_key'
+
+export class ApiKeyError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'ApiKeyError'
+  }
+}
+
+export function getStoredApiKey() {
+  try {
+    return (window.localStorage.getItem(API_KEY_STORAGE_KEY) || '').trim()
+  } catch {
+    return ''
+  }
+}
+
+export function saveStoredApiKey(apiKey) {
+  const trimmed = (apiKey || '').trim()
+  try {
+    if (trimmed) {
+      window.localStorage.setItem(API_KEY_STORAGE_KEY, trimmed)
+    } else {
+      window.localStorage.removeItem(API_KEY_STORAGE_KEY)
+    }
+  } catch {
+    // Ignore storage quota / privacy mode restrictions
+  }
+  return trimmed
+}
+
+export function clearStoredApiKey() {
+  try {
+    window.localStorage.removeItem(API_KEY_STORAGE_KEY)
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+function isInvalidApiKeyError(err) {
+  const status = err?.status || err?.statusCode
+  const rawMessage = String(err?.message || '').toLowerCase()
+  return (
+    status === 401 ||
+    status === 403 ||
+    rawMessage.includes('api_key_invalid') ||
+    rawMessage.includes('api key not valid') ||
+    rawMessage.includes('api key expired') ||
+    rawMessage.includes('invalid api key') ||
+    rawMessage.includes('permission_denied') ||
+    rawMessage.includes('unauthenticated')
+  )
+}
 
 function resolveMimeType(file) {
   if (file.type) return file.type
@@ -47,63 +105,62 @@ export function fileToBase64(file) {
   })
 }
 
-async function generateLocallyInDev(payload) {
-  const apiKey = import.meta.env.VITE_GEMINI_API_KEY?.trim()
+async function runLocallyInDev(action, payload, userApiKey) {
+  const apiKey = (
+    userApiKey ||
+    import.meta.env.VITE_GEMINI_API_KEY ||
+    ''
+  ).trim()
+
   if (!apiKey || apiKey === 'your_gemini_api_key_here') {
-    throw new Error(
-      'Missing Gemini API key. Add VITE_GEMINI_API_KEY to your .env file and restart the dev server.',
-    )
+    throw new ApiKeyError('Please enter your Gemini API Key first.')
   }
 
   const { GoogleGenAI } = await import('@google/genai')
-  const { contents, config } = buildGenerateRequest(payload)
   const ai = new GoogleGenAI({ apiKey })
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents,
-    config,
-  })
+  try {
+    if (action === 'extract') {
+      const { contents, config } = buildExtractQuestionsRequest(payload)
+      const response = await ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents,
+        config,
+      })
+      return { questions: parseExtractedQuestions(response.text) }
+    }
 
-  return parsePracticalResponse(response.text)
+    const { contents, config } = buildBatchCodeRequest(payload)
+    const response = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents,
+      config,
+    })
+    return {
+      practicals: parsePracticalResponse(response.text, payload.questionsBatch),
+    }
+  } catch (err) {
+    if (isInvalidApiKeyError(err)) {
+      throw new ApiKeyError(
+        'Your Gemini API key appears invalid or expired. Please open Settings and replace it.',
+      )
+    }
+    throw err
+  }
 }
 
-export async function generatePracticalCode({
-  language,
-  customLanguage,
-  inputMode,
-  questionsText,
-  uploadedFile,
-}) {
-  let fileData = null
-  if (inputMode === 'upload') {
-    if (!uploadedFile) {
-      throw new Error('Please upload a PNG, JPG, or PDF sheet first.')
-    }
-    fileData = await fileToBase64(uploadedFile)
-  }
-
-  const payload = {
-    language,
-    customLanguage,
-    inputMode,
-    questionsText,
-    fileData,
-  }
-
-  // Validate locally before making a network request
-  buildGenerateRequest(payload)
-
+async function postGenerateApi(action, payload, apiKey) {
   const response = await fetch('/api/generate', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      'x-gemini-api-key': apiKey,
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ action, ...payload }),
   })
 
   if (import.meta.env.DEV && response.status === 404) {
-    return generateLocallyInDev(payload)
+    return runLocallyInDev(action, payload, apiKey)
   }
 
   if (response.status === 413) {
@@ -122,14 +179,105 @@ export async function generatePracticalCode({
   }
 
   if (!response.ok) {
+    if (
+      response.status === 401 ||
+      data?.code === 'INVALID_API_KEY' ||
+      data?.code === 'MISSING_API_KEY'
+    ) {
+      throw new ApiKeyError(
+        data?.error ||
+          'Your Gemini API key appears invalid or expired. Please open Settings and replace it.',
+      )
+    }
+    throw new Error(data?.error || 'Gemini request failed. Please try again.')
+  }
+
+  return data
+}
+
+export async function generatePracticalCode({
+  language,
+  customLanguage,
+  inputMode,
+  questionsText,
+  uploadedFile,
+  apiKey,
+  onProgress,
+  onBatchComplete,
+}) {
+  const trimmedKey = (apiKey || '').trim()
+  if (!trimmedKey) {
+    throw new ApiKeyError('Please enter your Gemini API Key first.')
+  }
+
+  // Validate language selection before reading files or making API calls
+  resolveLanguageSelection(language, customLanguage)
+
+  let fileData = null
+  if (inputMode === 'upload') {
+    if (!uploadedFile) {
+      throw new ValidationError('Please upload a PNG, JPG, or PDF sheet first.')
+    }
+    fileData = await fileToBase64(uploadedFile)
+  }
+
+  const extractPayload = {
+    inputMode,
+    questionsText,
+    fileData,
+  }
+
+  // Validate text/file input locally before sending
+  buildExtractQuestionsRequest(extractPayload)
+
+  // Step 1: Extract ALL questions across all pages
+  onProgress?.('Extracting questions...')
+  const extractResult = await postGenerateApi(
+    'extract',
+    extractPayload,
+    trimmedKey,
+  )
+
+  const questions = extractResult?.questions
+  if (!Array.isArray(questions) || questions.length === 0) {
     throw new Error(
-      data?.error || 'Gemini request failed. Please try again.',
+      'No practical questions were found. Please check your input and try again.',
     )
   }
 
-  if (!Array.isArray(data?.practicals)) {
-    throw new Error('Invalid response format received from server.')
+  // Step 2: Generate code in small batches of 3 questions
+  const total = questions.length
+  const allPracticals = []
+
+  for (let start = 0; start < total; start += BATCH_SIZE) {
+    const batchEnd = Math.min(start + BATCH_SIZE, total)
+    onProgress?.(`Generating code: ${batchEnd} / ${total}...`)
+
+    const questionsBatch = questions
+      .slice(start, batchEnd)
+      .map((question, offset) => ({
+        number: start + offset + 1,
+        question,
+      }))
+
+    const batchResult = await postGenerateApi(
+      'generate_batch',
+      {
+        language,
+        customLanguage,
+        questionsBatch,
+      },
+      trimmedKey,
+    )
+
+    const batchPracticals = batchResult?.practicals
+    if (!Array.isArray(batchPracticals) || batchPracticals.length === 0) {
+      throw new Error('Invalid code batch received from Gemini.')
+    }
+
+    allPracticals.push(...batchPracticals)
+    onBatchComplete?.(batchPracticals)
   }
 
-  return data.practicals
+  return allPracticals
 }
