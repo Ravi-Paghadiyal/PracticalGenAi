@@ -1,3 +1,5 @@
+import { stripQuestionNumberPrefix } from './outputSpace.js'
+
 export const GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.8-flash',
@@ -197,11 +199,62 @@ export function buildSystemInstruction({
   return `${roleLine}
 Follow these rules strictly so the code NEVER looks AI-written:
 - Write code like an average college student in a lab exam.
-- ZERO comments anywhere in the code (no //, /* */, or #). Never include any comments.
+- ZERO comments anywhere in the code (no //, /* */, #, or -- SQL comments). Never include any comments.
 - Strict Full Code Formatting (NO one-liners or compressed code):
   - NEVER write single-line for, while, if, or else statements (for example, NEVER write \`for(i=0; i<n; i++) scanf("%d", &a[i]);\` or \`if (a > b) max = a;\`).
   - ALWAYS use proper curly braces { } on separate lines with clean 4-space indentation for every loop and conditional block (and for Python, always place loop/conditional bodies on their own 4-space indented lines).
   - Write complete, properly expanded, standard multi-line code—no shorthand, no ternary operators (? :), no single-line blocks, and no compressed formatting.
+- Strict Multi-Line SQL Formatting (whenever writing SQL queries):
+  - NEVER write SQL queries on a single line or chain multiple queries together on one line.
+  - Preserve all \\n newlines and 4-space indentation inside the JSON "code" string.
+  - CREATE TABLE: Put opening "(" at the end of the first line, each column/constraint definition on a new line indented with 4 spaces, and closing ");" on its own line. Example:
+    CREATE TABLE users (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        username VARCHAR(50) NOT NULL UNIQUE,
+        email VARCHAR(100) NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+  - INSERT INTO (Bulk Multi-Row Inserts, NEVER Repeated Single INSERTs):
+    * Whenever inserting data into a table (either explicitly asked or to populate a newly created table before running SELECT/UPDATE/JOIN queries), ALWAYS insert 5 to 7 realistic records (unless the question explicitly specifies a different row count).
+    * NEVER write separate repeated INSERT INTO ...; statements for each row.
+    * ALWAYS combine all 5 to 7 rows into ONE single INSERT INTO query with VALUES on its own line and each row tuple indented by 4 spaces on its own line:
+      INSERT INTO Department (DeptID, DeptName, Location)
+      VALUES
+          (1, 'Computer Science', 'Block A'),
+          (2, 'Information Technology', 'Block B'),
+          (3, 'Electronics', 'Block C'),
+          (4, 'Mechanical', 'Block D'),
+          (5, 'Civil Engineering', 'Block E'),
+          (6, 'Mathematics', 'Block F');
+  - SELECT, UPDATE, DELETE, ALTER (Clean & Natural Clause Formatting):
+    * Put each major SQL clause (SELECT, FROM, JOIN, WHERE, GROUP BY, HAVING, ORDER BY, UPDATE, SET, DELETE FROM, ALTER TABLE) on its own line.
+    * Do NOT put *, single column lists, or single table names on separate indented lines for SELECT, UPDATE, or DELETE queries. Write clauses cleanly like:
+      SELECT *
+      FROM Orders
+      WHERE OrderDate BETWEEN '2026-01-01' AND '2026-06-30';
+  - Label EVERY Query Sequentially as i), ii), iii), iv)...:
+    * Whenever a single practical question requires multiple SQL queries (including any setup CREATE TABLE or INSERT INTO queries plus sub-questions), number EVERY query sequentially from i), ii), iii), iv)... separated by a blank line.
+    * NEVER leave CREATE TABLE or INSERT INTO unnumbered above i):
+      i)
+      CREATE TABLE Department (
+          DeptID INT PRIMARY KEY,
+          DeptName VARCHAR(50) NOT NULL UNIQUE
+      );
+
+      ii)
+      INSERT INTO Department (DeptID, DeptName)
+      VALUES
+          (1, 'Computer Science'),
+          (2, 'Information Technology'),
+          (3, 'Electronics'),
+          (4, 'Mechanical'),
+          (5, 'Civil Engineering');
+
+      iii)
+      SELECT DeptID, DeptName
+      FROM Department
+      ORDER BY DeptName;
+  - Keep ZERO SQL comments (-- or /* */).
 - Always include clear Input and Output prompts:
   - Before every user input (cin, scanf, Scanner, input(), etc.), ALWAYS print a clear prompt message like "Enter a string: ", "Enter first number: ", "Enter array size: ", etc.
   - Before printing the final answer, ALWAYS print a clear label like "Reversed string: ", "Sum is: ", "Factorial = ", etc.
@@ -223,6 +276,7 @@ export function buildExtractQuestionsRequest({
 Extract EVERY SINGLE practical or programming question from the entire document or text across ALL pages in exact order.
 Rules:
 - Extract EVERY SINGLE question from the entire document. Do not skip any question or stop early.
+- Keep sub-parts grouped under their parent practical question: if a practical question has sub-parts (such as i), ii), iii) or (a), (b), (c)), keep ALL those sub-parts together inside that single parent question string instead of splitting every sub-part into separate practicals.
 - If there is only 1 question, return a 1-element array: ["Question 1..."].
 - Keep each question complete and clear as its own item.
 - Do NOT generate code yet.
@@ -243,6 +297,7 @@ Rules:
       {
         text: `Extract EVERY SINGLE question from the entire document across ALL pages in order.
 Do not skip any question or stop early.
+If a question has sub-parts (i), ii), iii) or (a), (b), (c)), keep them grouped together inside their parent practical question.
 Return ONLY a valid JSON array of strings: ["Question 1...", "Question 2...", ...].`,
       },
     ]
@@ -255,6 +310,7 @@ Return ONLY a valid JSON array of strings: ["Question 1...", "Question 2...", ..
     }
     contents = `Extract EVERY SINGLE question from the text below in order.
 If there is only 1 question, return a 1-element array. Do not skip any question or stop early.
+If a question has sub-parts (i), ii), iii) or (a), (b), (c)), keep them grouped together inside their parent practical question.
 Return ONLY a valid JSON array of strings: ["Question 1...", "Question 2...", ...].
 
 Text:
@@ -356,7 +412,7 @@ export function parseExtractedQuestions(rawText) {
 
   const questions = parsed
     .map((q) => (typeof q === 'string' ? q : String(q?.question ?? q ?? '')))
-    .map((q) => q.trim())
+    .map((q) => stripQuestionNumberPrefix(q))
     .filter(Boolean)
 
   if (questions.length === 0) {
@@ -397,13 +453,13 @@ export function parsePracticalResponse(rawText, expectedBatch = []) {
         ? fallback.number
         : index + 1
 
-    const parsedQuestion = String(item?.question ?? '').trim()
-    const fallbackQuestion = String(fallback?.question ?? '').trim()
+    const parsedQuestion = stripQuestionNumberPrefix(item?.question ?? '')
+    const fallbackQuestion = stripQuestionNumberPrefix(fallback?.question ?? '')
 
     return {
       number: fallbackNum ?? parsedNum ?? index + 1,
       question: parsedQuestion || fallbackQuestion,
-      code: String(item?.code ?? '').trimEnd(),
+      code: String(item?.code ?? '').replace(/\r\n/g, '\n').trimEnd(),
     }
   })
 }

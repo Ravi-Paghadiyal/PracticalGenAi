@@ -1,17 +1,45 @@
 import {
   AlignmentType,
+  BorderStyle,
   Document,
+  HeightRule,
   Packer,
-  PageBreak,
   Paragraph,
+  Table,
+  TableCell,
+  TableRow,
   TextRun,
   VerticalAlign,
+  WidthType,
 } from 'docx'
 import fileSaver from 'file-saver'
+import {
+  calculateOutputSpace,
+  isSqlPractical,
+  stripQuestionNumberPrefix,
+} from '../shared/outputSpace.js'
 
 const saveAs = fileSaver?.saveAs || fileSaver
 
-const OUTPUT_BLANK_LINES = 11
+const PAGE_PRINTABLE_WIDTH = 9000
+
+export { isSqlPractical }
+
+const NONE_BORDER = {
+  style: BorderStyle.NONE,
+  size: 0,
+  color: 'auto',
+}
+
+const BORDERLESS_TABLE_BORDERS = {
+  top: NONE_BORDER,
+  bottom: NONE_BORDER,
+  left: NONE_BORDER,
+  right: NONE_BORDER,
+  insideHorizontal: NONE_BORDER,
+  insideVertical: NONE_BORDER,
+}
+
 const PAGE_CONFIG = {
   margin: {
     top: 1440,
@@ -119,7 +147,7 @@ function buildCodeParagraphs(code) {
       new Paragraph({
         spacing: {
           before: 0,
-          after: idx === lines.length - 1 ? 0 : 20,
+          after: !line ? 140 : idx === lines.length - 1 ? 0 : 20,
           line: 240,
         },
         children: line
@@ -135,13 +163,42 @@ function buildCodeParagraphs(code) {
   )
 }
 
-function buildPracticalSection(item, index, totalCount) {
-  const practicalNo = item.number || index + 1
-  const questionText = item.question?.trim() || ''
+function buildOutputSpaceTable(outputHeightTwips) {
+  return new Table({
+    width: { size: PAGE_PRINTABLE_WIDTH, type: WidthType.DXA },
+    columnWidths: [PAGE_PRINTABLE_WIDTH],
+    borders: BORDERLESS_TABLE_BORDERS,
+    rows: [
+      new TableRow({
+        height: {
+          value: outputHeightTwips,
+          rule: HeightRule.ATLEAST,
+        },
+        children: [
+          new TableCell({
+            width: { size: PAGE_PRINTABLE_WIDTH, type: WidthType.DXA },
+            borders: BORDERLESS_TABLE_BORDERS,
+            children: [
+              new Paragraph({
+                children: [],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ],
+  })
+}
 
-  const elements = [
+function buildPracticalSection(item, index, language) {
+  const practicalNo = item.number || index + 1
+  const questionText = stripQuestionNumberPrefix(item.question)
+  const { outputTwips } = calculateOutputSpace(language, item.code)
+
+  return [
     new Paragraph({
-      spacing: { after: 180 },
+      pageBreakBefore: index > 0,
+      spacing: { after: 200 },
       children: [
         new TextRun({
           text: `Practical ${practicalNo}: `,
@@ -157,58 +214,34 @@ function buildPracticalSection(item, index, totalCount) {
         }),
       ],
     }),
-    new Paragraph({
-      spacing: { after: 100 },
-      children: [
-        new TextRun({
-          text: 'Program / Code:',
-          bold: true,
-          font: 'Times New Roman',
-          size: 22,
-        }),
-      ],
-    }),
     ...buildCodeParagraphs(item.code),
     new Paragraph({
-      spacing: { before: 220, after: 100 },
+      spacing: { before: 280, after: 120 },
       children: [
         new TextRun({
           text: 'Output:',
           bold: true,
           font: 'Times New Roman',
-          size: 22,
+          size: 28,
         }),
       ],
     }),
-    ...Array.from(
-      { length: OUTPUT_BLANK_LINES },
-      () =>
-        new Paragraph({
-          spacing: { before: 0, after: 120 },
-          children: [],
-        }),
-    ),
+    buildOutputSpaceTable(outputTwips),
   ]
-
-  if (index < totalCount - 1) {
-    elements.push(
-      new Paragraph({
-        children: [new PageBreak()],
-      }),
-    )
-  }
-
-  return elements
 }
 
-export function buildPracticalDocument({ headerDetails, practicals }) {
+export function buildPracticalDocument({
+  headerDetails,
+  practicals,
+  language = '',
+}) {
   if (!practicals || practicals.length === 0) {
     throw new Error('Add or generate at least one practical before exporting.')
   }
 
   const coverChildren = buildCoverPage(headerDetails)
   const practicalChildren = practicals.flatMap((item, index) =>
-    buildPracticalSection(item, index, practicals.length),
+    buildPracticalSection(item, index, language),
   )
 
   const sections = []
@@ -234,8 +267,12 @@ export function buildPracticalDocument({ headerDetails, practicals }) {
   return new Document({ sections })
 }
 
-export async function exportPracticalsToDocx({ headerDetails, practicals }) {
-  const doc = buildPracticalDocument({ headerDetails, practicals })
+export async function exportPracticalsToDocx({
+  headerDetails,
+  practicals,
+  language = '',
+}) {
+  const doc = buildPracticalDocument({ headerDetails, practicals, language })
   const blob = await Packer.toBlob(doc)
   const fileName = buildSafeFileName(headerDetails.subjectName)
   saveAs(blob, fileName)

@@ -17,6 +17,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
+import { calculateOutputSpace } from '../shared/outputSpace'
 
 function getCodeRows(code) {
   const lineCount = code ? code.split('\n').length : 0
@@ -62,6 +63,9 @@ function PreviewSection({
 
   const isFirst = safeIndex <= 0
   const isLast = safeIndex >= practicals.length - 1
+  const outputSpacePreview = currentItem
+    ? calculateOutputSpace(language, currentItem.code).previewText
+    : ''
 
   useEffect(() => {
     if (!isJumpOpen) return undefined
@@ -515,6 +519,7 @@ function PreviewSection({
                       id={`practical-code-${currentItem.id}`}
                       rows={getCodeRows(currentItem.code)}
                       spellCheck={false}
+                      wrap="off"
                       value={currentItem.code}
                       onChange={(e) =>
                         onUpdatePractical(
@@ -524,7 +529,7 @@ function PreviewSection({
                         )
                       }
                       placeholder="Write or paste code here..."
-                      className="w-full border-2 border-black bg-[#FFFDF5] px-3.5 py-2.5 font-mono text-xs sm:text-[13px] leading-relaxed text-black placeholder:text-neutral-400 focus:bg-white focus:outline-none focus:shadow-[3px_3px_0px_0px_#000] transition-shadow resize-y"
+                      className="w-full border-2 border-black bg-[#FFFDF5] px-3.5 py-2.5 font-mono whitespace-pre overflow-x-auto text-xs sm:text-[13px] leading-relaxed text-black placeholder:text-neutral-400 focus:bg-white focus:outline-none focus:shadow-[3px_3px_0px_0px_#000] transition-shadow resize-y"
                     />
                   )}
                 </div>
@@ -536,7 +541,7 @@ function PreviewSection({
                     strokeWidth={2.5}
                   />
                   <p className="font-mono text-xs font-bold text-neutral-700">
-                    [ Output Screenshot Box will be added here in Word file ]
+                    {outputSpacePreview}
                   </p>
                 </div>
               </div>

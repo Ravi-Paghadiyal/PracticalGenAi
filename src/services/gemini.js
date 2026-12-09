@@ -1,3 +1,4 @@
+import { stripQuestionNumberPrefix } from '../shared/outputSpace.js'
 import {
   BATCH_SIZE,
   buildBatchCodeRequest,
@@ -99,9 +100,12 @@ export function loadSavedPracticals() {
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (item) => item && typeof item === 'object' && 'id' in item,
-    )
+    return parsed
+      .filter((item) => item && typeof item === 'object' && 'id' in item)
+      .map((item) => ({
+        ...item,
+        question: stripQuestionNumberPrefix(item.question),
+      }))
   } catch {
     return []
   }

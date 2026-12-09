@@ -1,3 +1,4 @@
+
 import { useEffect, useState } from 'react'
 import { FileText, Settings } from 'lucide-react'
 import InputSection from './components/InputSection'
@@ -349,6 +350,7 @@ function App() {
       await exportPracticalsToDocx({
         headerDetails,
         practicals: generatedPracticals,
+        language: displayLanguage,
       })
     } catch (err) {
       setErrorMessage(
