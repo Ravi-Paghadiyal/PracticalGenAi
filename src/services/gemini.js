@@ -8,7 +8,7 @@ import {
   parsePracticalResponse,
   resolveLanguageSelection,
   ValidationError,
-} from '../shared/practicalPrompt'
+} from '../shared/practicalPrompt.js'
 
 export const API_KEY_STORAGE_KEY = 'practicalgen_gemini_api_key'
 
@@ -106,11 +106,11 @@ export function fileToBase64(file) {
 }
 
 async function runLocallyInDev(action, payload, userApiKey) {
-  const apiKey = (
-    userApiKey ||
-    import.meta.env.VITE_GEMINI_API_KEY ||
-    ''
-  ).trim()
+  const envKey =
+    typeof import.meta.env !== 'undefined'
+      ? import.meta.env.VITE_GEMINI_API_KEY
+      : ''
+  const apiKey = (userApiKey || envKey || '').trim()
 
   if (!apiKey || apiKey === 'your_gemini_api_key_here') {
     throw new ApiKeyError('Please enter your Gemini API Key first.')
@@ -159,7 +159,11 @@ async function postGenerateApi(action, payload, apiKey) {
     body: JSON.stringify({ action, ...payload }),
   })
 
-  if (import.meta.env.DEV && response.status === 404) {
+  if (
+    typeof import.meta.env !== 'undefined' &&
+    import.meta.env.DEV &&
+    response.status === 404
+  ) {
     return runLocallyInDev(action, payload, apiKey)
   }
 
@@ -213,18 +217,31 @@ export async function generatePracticalCode({
   // Validate language selection before reading files or making API calls
   resolveLanguageSelection(language, customLanguage)
 
-  let fileData = null
+  let extractPayload
   if (inputMode === 'upload') {
     if (!uploadedFile) {
       throw new ValidationError('Please upload a PNG, JPG, or PDF sheet first.')
     }
-    fileData = await fileToBase64(uploadedFile)
-  }
-
-  const extractPayload = {
-    inputMode,
-    questionsText,
-    fileData,
+    const fileData = await fileToBase64(uploadedFile)
+    extractPayload = {
+      inputMode: 'upload',
+      fileData,
+    }
+  } else if (inputMode === 'paste') {
+    if (!(questionsText || '').trim()) {
+      throw new ValidationError(
+        'Please paste at least one practical question first.',
+      )
+    }
+    // Strictly ignore any previously uploaded file when Paste Questions tab is active
+    extractPayload = {
+      inputMode: 'paste',
+      questionsText,
+    }
+  } else {
+    throw new ValidationError(
+      'Invalid input mode. Choose Paste Questions or Upload Sheet.',
+    )
   }
 
   // Validate text/file input locally before sending

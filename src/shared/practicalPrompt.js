@@ -83,6 +83,7 @@ export function buildExtractQuestionsRequest({
 Extract EVERY SINGLE practical or programming question from the entire document or text across ALL pages in exact order.
 Rules:
 - Extract EVERY SINGLE question from the entire document. Do not skip any question or stop early.
+- If there is only 1 question, return a 1-element array: ["Question 1..."].
 - Keep each question complete and clear as its own item.
 - Do NOT generate code yet.
 - Return ONLY a valid JSON array of strings: ["Question 1...", "Question 2...", ...].`
@@ -105,7 +106,7 @@ Do not skip any question or stop early.
 Return ONLY a valid JSON array of strings: ["Question 1...", "Question 2...", ...].`,
       },
     ]
-  } else {
+  } else if (inputMode === 'paste') {
     const trimmed = (questionsText || '').trim()
     if (!trimmed) {
       throw new ValidationError(
@@ -113,11 +114,15 @@ Return ONLY a valid JSON array of strings: ["Question 1...", "Question 2...", ..
       )
     }
     contents = `Extract EVERY SINGLE question from the text below in order.
-Do not skip any question or stop early.
+If there is only 1 question, return a 1-element array. Do not skip any question or stop early.
 Return ONLY a valid JSON array of strings: ["Question 1...", "Question 2...", ...].
 
 Text:
 ${trimmed}`
+  } else {
+    throw new ValidationError(
+      'Invalid input mode. Choose Paste Questions or Upload Sheet.',
+    )
   }
 
   return {

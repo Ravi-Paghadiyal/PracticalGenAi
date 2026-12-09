@@ -75,10 +75,13 @@ export default async function handler(req, res) {
     const ai = new GoogleGenAI({ apiKey })
 
     if (action === 'extract') {
+      const resolvedInputMode =
+        body.inputMode || (body.fileData ? 'upload' : 'paste')
+      const resolvedText = body.questionsText ?? body.text ?? ''
       const { contents, config } = buildExtractQuestionsRequest({
-        inputMode: body.inputMode,
-        questionsText: body.questionsText,
-        fileData: body.fileData,
+        inputMode: resolvedInputMode,
+        questionsText: resolvedText,
+        fileData: resolvedInputMode === 'upload' ? body.fileData : null,
       })
       const response = await ai.models.generateContent({
         model: GEMINI_MODEL,

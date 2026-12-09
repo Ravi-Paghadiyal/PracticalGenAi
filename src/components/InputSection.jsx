@@ -284,7 +284,10 @@ function InputSection({
               role="tab"
               disabled={isGenerating}
               aria-selected={inputMode === 'paste'}
-              onClick={() => onInputModeChange('paste')}
+              onClick={() => {
+                setFileError('')
+                onInputModeChange('paste')
+              }}
               className={`flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold uppercase tracking-wide transition cursor-pointer disabled:cursor-not-allowed ${
                 inputMode === 'paste'
                   ? 'border-2 border-black bg-[#A5F3FC] text-black shadow-[2px_2px_0px_0px_#000]'
@@ -300,7 +303,10 @@ function InputSection({
               role="tab"
               disabled={isGenerating}
               aria-selected={inputMode === 'upload'}
-              onClick={() => onInputModeChange('upload')}
+              onClick={() => {
+                setFileError('')
+                onInputModeChange('upload')
+              }}
               className={`flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold uppercase tracking-wide transition cursor-pointer disabled:cursor-not-allowed ${
                 inputMode === 'upload'
                   ? 'border-2 border-black bg-[#A5F3FC] text-black shadow-[2px_2px_0px_0px_#000]'
