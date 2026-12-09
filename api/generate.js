@@ -2,26 +2,13 @@ import { GoogleGenAI } from '@google/genai'
 import {
   buildBatchCodeRequest,
   buildExtractQuestionsRequest,
-  GEMINI_MODEL,
+  generateWithModelFallback,
+  getErrorStatus,
+  isInvalidApiKeyError,
   parseExtractedQuestions,
   parsePracticalResponse,
   ValidationError,
 } from '../src/shared/practicalPrompt.js'
-
-function isInvalidApiKeyError(err) {
-  const status = err?.status || err?.statusCode
-  const rawMessage = String(err?.message || '').toLowerCase()
-  return (
-    status === 401 ||
-    status === 403 ||
-    rawMessage.includes('api_key_invalid') ||
-    rawMessage.includes('api key not valid') ||
-    rawMessage.includes('api key expired') ||
-    rawMessage.includes('invalid api key') ||
-    rawMessage.includes('permission_denied') ||
-    rawMessage.includes('unauthenticated')
-  )
-}
 
 function getHeaderApiKey(headers) {
   if (!headers) return ''
@@ -83,8 +70,8 @@ export default async function handler(req, res) {
         questionsText: resolvedText,
         fileData: resolvedInputMode === 'upload' ? body.fileData : null,
       })
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await generateWithModelFallback({
+        ai,
         contents,
         config,
       })
@@ -95,10 +82,11 @@ export default async function handler(req, res) {
     const { contents, config } = buildBatchCodeRequest({
       language: body.language,
       customLanguage: body.customLanguage,
+      referenceBook: body.referenceBook,
       questionsBatch: body.questionsBatch,
     })
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const response = await generateWithModelFallback({
+      ai,
       contents,
       config,
     })
@@ -118,10 +106,13 @@ export default async function handler(req, res) {
           'Your Gemini API key appears invalid or expired. Please open Settings and replace it.',
       })
     }
+    const status = getErrorStatus(err)
     const message =
       err instanceof Error && err.message
         ? err.message
         : 'Gemini request failed. Please verify your API key and try again.'
-    return res.status(500).json({ error: message })
+    return res.status(status === 503 || status === 429 ? status : 500).json({
+      error: message,
+    })
   }
 }

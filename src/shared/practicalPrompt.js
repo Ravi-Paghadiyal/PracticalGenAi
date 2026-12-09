@@ -1,10 +1,17 @@
-export const GEMINI_MODEL = 'gemini-2.5-flash'
+export const GEMINI_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+]
+export const GEMINI_MODEL = GEMINI_MODELS[0]
 export const MAX_UPLOAD_BYTES = 3 * 1024 * 1024
 export const MAX_OUTPUT_TOKENS = 8192
-export const BATCH_SIZE = 3
+export const BATCH_SIZE = 5
+export const RETRY_DELAY_MS = 1500
 
 const AUTO_DETECT_LANGUAGE = 'Auto-Detect (from questions)'
 const OTHER_CUSTOM_LANGUAGE = 'Other (Custom)'
+const RETRYABLE_STATUS_CODES = new Set([503, 429, 404])
 
 export const EXTRACTION_RESPONSE_SCHEMA = {
   type: 'ARRAY',
@@ -33,6 +40,126 @@ export class ValidationError extends Error {
   }
 }
 
+export function isInvalidApiKeyError(err) {
+  const status = err?.status || err?.statusCode || err?.response?.status
+  const rawMessage = String(err?.message || '').toLowerCase()
+  return (
+    status === 401 ||
+    status === 403 ||
+    rawMessage.includes('api_key_invalid') ||
+    rawMessage.includes('api key not valid') ||
+    rawMessage.includes('api key expired') ||
+    rawMessage.includes('invalid api key') ||
+    rawMessage.includes('permission_denied') ||
+    rawMessage.includes('unauthenticated')
+  )
+}
+
+export function getErrorStatus(err) {
+  const direct = err?.status ?? err?.statusCode ?? err?.response?.status
+  if (typeof direct === 'number' && Number.isFinite(direct)) {
+    return direct
+  }
+  const msg = String(err?.message || '').toLowerCase()
+  if (
+    msg.includes('503') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('unavailable')
+  ) {
+    return 503
+  }
+  if (
+    msg.includes('429') ||
+    msg.includes('rate limit') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota')
+  ) {
+    return 429
+  }
+  if (
+    msg.includes('404') ||
+    msg.includes('not found') ||
+    msg.includes('not supported')
+  ) {
+    return 404
+  }
+  return null
+}
+
+export function buildConfigForModel(baseConfig, model) {
+  if (typeof model === 'string' && model.startsWith('gemini-2.5')) {
+    return {
+      ...baseConfig,
+      thinkingConfig: { thinkingBudget: 0 },
+    }
+  }
+  return { ...baseConfig }
+}
+
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+export async function generateWithModelFallback({
+  ai,
+  contents,
+  config,
+  models = GEMINI_MODELS,
+  retryDelayMs = RETRY_DELAY_MS,
+  sleepFn = defaultSleep,
+}) {
+  let lastError = null
+  let sawRetryable = false
+
+  for (let i = 0; i < models.length; i += 1) {
+    const model = models[i]
+    const hasNext = i < models.length - 1
+
+    try {
+      return await ai.models.generateContent({
+        model,
+        contents,
+        config: buildConfigForModel(config, model),
+      })
+    } catch (err) {
+      lastError = err
+
+      if (isInvalidApiKeyError(err)) {
+        throw err
+      }
+
+      const status = getErrorStatus(err)
+      const isRetryable = status !== null && RETRYABLE_STATUS_CODES.has(status)
+
+      if (isRetryable) {
+        sawRetryable = true
+      }
+
+      if (isRetryable && hasNext) {
+        if ((status === 503 || status === 429) && retryDelayMs > 0) {
+          await sleepFn(retryDelayMs)
+        }
+        continue
+      }
+
+      break
+    }
+  }
+
+  if (sawRetryable) {
+    throw new Error(
+      'All Gemini models are currently experiencing high demand or rate limits (503/429). Please wait a few seconds and try again.',
+    )
+  }
+
+  if (lastError instanceof Error && lastError.message) {
+    throw lastError
+  }
+
+  throw new Error(
+    'Gemini request failed across all fallback models. Please try again.',
+  )
+}
+
 export function resolveLanguageSelection(language, customLanguage) {
   if (!language || language === AUTO_DETECT_LANGUAGE) {
     return { isAutoDetect: true, targetLanguage: '' }
@@ -49,10 +176,30 @@ export function resolveLanguageSelection(language, customLanguage) {
   return { isAutoDetect: false, targetLanguage: language }
 }
 
-export function buildSystemInstruction({ isAutoDetect, targetLanguage }) {
+function buildReferenceBookInstructions(referenceBook) {
+  const trimmed = (referenceBook || '').trim()
+  if (!trimmed) return ''
+
+  return `
+- Reference Book Style (${trimmed}):
+  - Strictly follow the algorithms, structure, variable naming conventions, and textbook logic of the book: ${trimmed}.
+  - If the book is "Reema Thareja" (Data Structures Using C):
+    - Use standard textbook C conventions (e.g., struct node { int data; struct node *next; };, start, ptr, new_node, val, top, front, rear, MAX).
+    - Use clean do-while + switch-case menu-driven structure for Data Structure operations (Linked List, Stack, Queue, BST, etc.) just like the textbook.
+    - Use standard <stdio.h> and <stdlib.h> (DO NOT use outdated Turbo C <conio.h>, clrscr(), or getch() so the code compiles cleanly in modern GCC/VS Code).
+    - Keep ZERO comments and proper multi-line { } formatting.`
+}
+
+export function buildSystemInstruction({
+  isAutoDetect,
+  targetLanguage,
+  referenceBook,
+}) {
   const roleLine = isAutoDetect
     ? 'You are an average college student writing code for a practical lab exam. Automatically detect the most appropriate programming language, query language, or framework from each practical question.'
     : `You are an average college student writing code for a practical lab exam in ${targetLanguage}.`
+
+  const referenceInstructions = buildReferenceBookInstructions(referenceBook)
 
   return `${roleLine}
 Follow these rules strictly so the code NEVER looks AI-written:
@@ -69,8 +216,8 @@ Follow these rules strictly so the code NEVER looks AI-written:
   - Write the most straightforward, easy-to-understand logic a normal college student thinks of first.
   - For example, when reversing a string, DO NOT use in-place n / 2 swapping; instead, create a new empty string like rev = "" and run a basic backward for loop from n - 1 down to 0 to append characters.
   - Avoid clever shortcuts, bit manipulation, or compact optimizations. Prefer readable, step-by-step basic loops (for, while) and simple variables.
-- Use short, simple variable names like a, b, n, i, j, temp, sum, ans, rev.
-- Do NOT use advanced one-liners, lambda expressions, fancy optimizations, or unnecessary try-catch blocks unless the question explicitly asks for exception handling.
+- Use short, simple variable names like a, b, n, i, j, temp, sum, ans, rev (or the reference book's standard textbook variable names when a reference book is specified).
+- Do NOT use advanced one-liners, lambda expressions, fancy optimizations, or unnecessary try-catch blocks unless the question explicitly asks for exception handling.${referenceInstructions}
 - Return ONLY a valid JSON array in this exact format: [{ "number": 1, "question": "...", "code": "..." }].`
 }
 
@@ -139,6 +286,7 @@ ${trimmed}`
 export function buildBatchCodeRequest({
   language,
   customLanguage,
+  referenceBook,
   questionsBatch,
 }) {
   if (!Array.isArray(questionsBatch) || questionsBatch.length === 0) {
@@ -146,9 +294,11 @@ export function buildBatchCodeRequest({
   }
 
   const languageSpec = resolveLanguageSelection(language, customLanguage)
+  const trimmedBook = (referenceBook || '').trim()
   const languageDirective = languageSpec.isAutoDetect
     ? 'Programming Language: Auto-detect the best fitting programming language, query language, or framework directly from each question.'
     : `Programming Language: ${languageSpec.targetLanguage}`
+  const bookDirective = trimmedBook ? `\nReference Book: ${trimmedBook}` : ''
   const codeTarget = languageSpec.isAutoDetect
     ? 'appropriate code in the detected language'
     : `complete ${languageSpec.targetLanguage} code`
@@ -163,7 +313,7 @@ export function buildBatchCodeRequest({
     })
     .join('\n')
 
-  const contents = `${languageDirective}
+  const contents = `${languageDirective}${bookDirective}
 Write ${codeTarget} for EACH of the ${questionsBatch.length} practical questions listed below.
 Keep the exact question number and question text for each item.
 Return ONLY a valid JSON array of ${questionsBatch.length} objects in this exact format:
@@ -175,7 +325,10 @@ ${numberedList}`
   return {
     contents,
     config: {
-      systemInstruction: buildSystemInstruction(languageSpec),
+      systemInstruction: buildSystemInstruction({
+        ...languageSpec,
+        referenceBook: trimmedBook,
+      }),
       responseMimeType: 'application/json',
       responseSchema: PRACTICAL_RESPONSE_SCHEMA,
       maxOutputTokens: MAX_OUTPUT_TOKENS,

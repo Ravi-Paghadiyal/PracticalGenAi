@@ -8,6 +8,7 @@ import {
   clearStoredApiKey,
   generatePracticalCode,
   getStoredApiKey,
+  regenerateSinglePractical,
   saveStoredApiKey,
 } from './services/gemini'
 
@@ -36,6 +37,7 @@ function App() {
   })
   const [language, setLanguage] = useState('Auto-Detect (from questions)')
   const [customLanguage, setCustomLanguage] = useState('')
+  const [referenceBook, setReferenceBook] = useState('')
   const [inputMode, setInputMode] = useState('paste')
   const [questionsText, setQuestionsText] = useState('')
   const [uploadedFile, setUploadedFile] = useState(null)
@@ -44,6 +46,7 @@ function App() {
   const [currentPracticalIndex, setCurrentPracticalIndex] = useState(0)
   const [isGenerating, setIsGenerating] = useState(false)
   const [generationStatus, setGenerationStatus] = useState('')
+  const [regeneratingId, setRegeneratingId] = useState(null)
   const [isExporting, setIsExporting] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
   const [isApiKeyError, setIsApiKeyError] = useState(false)
@@ -136,6 +139,7 @@ function App() {
       await generatePracticalCode({
         language,
         customLanguage,
+        referenceBook,
         inputMode,
         questionsText,
         uploadedFile,
@@ -182,6 +186,53 @@ function App() {
       setCurrentPracticalIndex((prev) => Math.max(0, prev - 1))
     } else if (currentPracticalIndex >= nextPracticals.length) {
       setCurrentPracticalIndex(nextPracticals.length - 1)
+    }
+  }
+
+  const handleRegeneratePractical = async (id) => {
+    const target = generatedPracticals.find((item) => item.id === id)
+    if (!target || isGenerating || regeneratingId) return
+
+    clearErrorState()
+
+    const currentKey = getStoredApiKey()
+    if (!currentKey) {
+      setStoredApiKey('')
+      openSettingsModal('Please enter your Gemini API Key first.')
+      return
+    }
+
+    setRegeneratingId(id)
+
+    try {
+      const updated = await regenerateSinglePractical({
+        language,
+        customLanguage,
+        referenceBook,
+        number: target.number,
+        question: target.question,
+        apiKey: currentKey,
+      })
+
+      setGeneratedPracticals((prev) =>
+        prev.map((item) =>
+          item.id === id ? { ...item, code: updated.code } : item,
+        ),
+      )
+    } catch (err) {
+      if (err instanceof ApiKeyError) {
+        setIsApiKeyError(true)
+        setErrorMessage(err.message)
+      } else {
+        setIsApiKeyError(false)
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : 'Failed to regenerate practical code. Please try again.',
+        )
+      }
+    } finally {
+      setRegeneratingId(null)
     }
   }
 
@@ -297,6 +348,8 @@ function App() {
             onLanguageChange={handleLanguageChange}
             customLanguage={customLanguage}
             onCustomLanguageChange={handleCustomLanguageChange}
+            referenceBook={referenceBook}
+            onReferenceBookChange={setReferenceBook}
             inputMode={inputMode}
             onInputModeChange={handleInputModeChange}
             questionsText={questionsText}
@@ -321,9 +374,11 @@ function App() {
             language={displayLanguage}
             isGenerating={isGenerating}
             generationStatus={generationStatus}
+            regeneratingId={regeneratingId}
             isExporting={isExporting}
             onUpdatePractical={handleUpdatePractical}
             onDeletePractical={handleDeletePractical}
+            onRegeneratePractical={handleRegeneratePractical}
             onAddPractical={handleAddPractical}
             onDownloadDocx={handleDownloadDocx}
           />

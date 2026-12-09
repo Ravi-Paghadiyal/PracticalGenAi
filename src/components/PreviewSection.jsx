@@ -7,6 +7,7 @@ import {
   Image as ImageIcon,
   Loader2,
   Plus,
+  RefreshCw,
   Sparkles,
   Trash2,
 } from 'lucide-react'
@@ -24,19 +25,26 @@ function PreviewSection({
   language,
   isGenerating,
   generationStatus,
+  regeneratingId,
   isExporting,
   onUpdatePractical,
   onDeletePractical,
+  onRegeneratePractical,
   onAddPractical,
   onDownloadDocx,
 }) {
   const hasPracticals = practicals.length > 0
-  const canDownload = hasPracticals && !isGenerating && !isExporting
+  const isAnyRegenerating = Boolean(regeneratingId)
+  const canDownload =
+    hasPracticals && !isGenerating && !isExporting && !isAnyRegenerating
 
   const safeIndex = hasPracticals
     ? Math.min(Math.max(currentIndex, 0), practicals.length - 1)
     : 0
   const currentItem = hasPracticals ? practicals[safeIndex] : null
+  const isCardRegenerating = Boolean(
+    currentItem && regeneratingId === currentItem.id,
+  )
 
   const isFirst = safeIndex <= 0
   const isLast = safeIndex >= practicals.length - 1
@@ -115,7 +123,7 @@ function PreviewSection({
             </h3>
             <p className="mt-1.5 max-w-xs text-xs font-medium leading-relaxed text-neutral-700">
               Extracting all questions and generating full multi-line solutions
-              in small batches.
+              in batches.
             </p>
           </div>
         ) : hasPracticals && currentItem ? (
@@ -126,6 +134,7 @@ function PreviewSection({
                 <span>{generationStatus || 'Generating code...'}</span>
               </div>
             )}
+
             {/* Optional Header Summary */}
             {(headerDetails.subjectName ||
               headerDetails.studentName ||
@@ -230,8 +239,8 @@ function PreviewSection({
               key={currentItem.id}
               className="border-2 border-black bg-white shadow-[4px_4px_0px_0px_#000]"
             >
-              {/* Card Header: Practical Number & Delete */}
-              <div className="px-4 py-2.5 border-b-2 border-black bg-[#F4F4F0] flex items-center justify-between gap-3">
+              {/* Card Header: Practical Number, Regenerate & Delete */}
+              <div className="px-4 py-2.5 border-b-2 border-black bg-[#F4F4F0] flex items-center justify-between gap-3 flex-wrap">
                 <div className="flex items-center gap-2">
                   <label
                     htmlFor={`practical-num-${currentItem.id}`}
@@ -243,6 +252,7 @@ function PreviewSection({
                     id={`practical-num-${currentItem.id}`}
                     type="number"
                     min="1"
+                    disabled={isCardRegenerating}
                     value={currentItem.number}
                     onChange={(e) => {
                       const val = e.target.value
@@ -253,19 +263,38 @@ function PreviewSection({
                       )
                     }}
                     aria-label={`Practical number for item ${safeIndex + 1}`}
-                    className="w-16 border-2 border-black bg-white px-2 py-1 font-mono text-xs font-bold text-black focus:bg-[#FFFDF0] focus:outline-none focus:shadow-[2px_2px_0px_0px_#000]"
+                    className="w-16 border-2 border-black bg-white px-2 py-1 font-mono text-xs font-bold text-black focus:bg-[#FFFDF0] focus:outline-none focus:shadow-[2px_2px_0px_0px_#000] disabled:bg-neutral-100"
                   />
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onDeletePractical(currentItem.id)}
-                  aria-label={`Delete practical ${currentItem.number || safeIndex + 1}`}
-                  className="inline-flex items-center gap-1 border-2 border-black bg-white hover:bg-[#FF6B6B] px-2.5 py-1 font-mono text-xs font-bold uppercase text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
-                >
-                  <Trash2 className="h-3.5 w-3.5" strokeWidth={2.5} />
-                  <span>Delete</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isGenerating || isAnyRegenerating}
+                    onClick={() => onRegeneratePractical(currentItem.id)}
+                    aria-label={`Regenerate practical ${currentItem.number || safeIndex + 1}`}
+                    className="inline-flex items-center gap-1 border-2 border-black bg-white hover:bg-[#A5F3FC] px-2.5 py-1 font-mono text-xs font-bold uppercase text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none disabled:border-neutral-400 disabled:bg-neutral-200 disabled:text-neutral-500 disabled:shadow-none disabled:cursor-not-allowed transition-all cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${isCardRegenerating ? 'animate-spin' : ''}`}
+                      strokeWidth={2.5}
+                    />
+                    <span>
+                      {isCardRegenerating ? 'Regenerating...' : 'Regenerate'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isCardRegenerating}
+                    onClick={() => onDeletePractical(currentItem.id)}
+                    aria-label={`Delete practical ${currentItem.number || safeIndex + 1}`}
+                    className="inline-flex items-center gap-1 border-2 border-black bg-white hover:bg-[#FF6B6B] px-2.5 py-1 font-mono text-xs font-bold uppercase text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none disabled:border-neutral-400 disabled:bg-neutral-200 disabled:text-neutral-500 disabled:shadow-none disabled:cursor-not-allowed transition-all cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" strokeWidth={2.5} />
+                    <span>Delete</span>
+                  </button>
+                </div>
               </div>
 
               <div className="p-4 space-y-4">
@@ -280,6 +309,7 @@ function PreviewSection({
                   <textarea
                     id={`practical-question-${currentItem.id}`}
                     rows={2}
+                    disabled={isCardRegenerating}
                     value={currentItem.question}
                     onChange={(e) =>
                       onUpdatePractical(
@@ -289,7 +319,7 @@ function PreviewSection({
                       )
                     }
                     placeholder="Enter practical question..."
-                    className="w-full border-2 border-black bg-white px-3 py-2 text-sm font-bold leading-relaxed text-black placeholder:text-neutral-400 focus:bg-[#FFFDF0] focus:outline-none focus:shadow-[3px_3px_0px_0px_#000] transition-shadow resize-y"
+                    className="w-full border-2 border-black bg-white px-3 py-2 text-sm font-bold leading-relaxed text-black placeholder:text-neutral-400 focus:bg-[#FFFDF0] focus:outline-none focus:shadow-[3px_3px_0px_0px_#000] disabled:bg-neutral-100 transition-shadow resize-y"
                   />
                 </div>
 
@@ -307,17 +337,35 @@ function PreviewSection({
                       {language}
                     </span>
                   </div>
-                  <textarea
-                    id={`practical-code-${currentItem.id}`}
-                    rows={getCodeRows(currentItem.code)}
-                    spellCheck={false}
-                    value={currentItem.code}
-                    onChange={(e) =>
-                      onUpdatePractical(currentItem.id, 'code', e.target.value)
-                    }
-                    placeholder="Write or paste code here..."
-                    className="w-full border-2 border-black bg-[#FFFDF5] px-3.5 py-2.5 font-mono text-xs sm:text-[13px] leading-relaxed text-black placeholder:text-neutral-400 focus:bg-white focus:outline-none focus:shadow-[3px_3px_0px_0px_#000] transition-shadow resize-y"
-                  />
+
+                  {isCardRegenerating ? (
+                    <div className="w-full border-2 border-black bg-[#FFFDF5] px-4 py-10 min-h-[160px] flex flex-col items-center justify-center text-center gap-2.5">
+                      <Loader2
+                        className="h-6 w-6 animate-spin text-black"
+                        strokeWidth={2.5}
+                      />
+                      <p className="font-mono text-xs font-black uppercase text-black">
+                        Regenerating code for Practical{' '}
+                        {currentItem.number || safeIndex + 1}...
+                      </p>
+                    </div>
+                  ) : (
+                    <textarea
+                      id={`practical-code-${currentItem.id}`}
+                      rows={getCodeRows(currentItem.code)}
+                      spellCheck={false}
+                      value={currentItem.code}
+                      onChange={(e) =>
+                        onUpdatePractical(
+                          currentItem.id,
+                          'code',
+                          e.target.value,
+                        )
+                      }
+                      placeholder="Write or paste code here..."
+                      className="w-full border-2 border-black bg-[#FFFDF5] px-3.5 py-2.5 font-mono text-xs sm:text-[13px] leading-relaxed text-black placeholder:text-neutral-400 focus:bg-white focus:outline-none focus:shadow-[3px_3px_0px_0px_#000] transition-shadow resize-y"
+                    />
+                  )}
                 </div>
 
                 {/* 4. Output Screenshot Placeholder Box */}
@@ -336,8 +384,9 @@ function PreviewSection({
             {/* 3. Add New Practical Manually Button */}
             <button
               type="button"
+              disabled={isCardRegenerating}
               onClick={onAddPractical}
-              className="w-full inline-flex items-center justify-center gap-2 border-2 border-black bg-white hover:bg-[#FFE600] px-4 py-3 text-xs font-black uppercase tracking-wider text-black shadow-[4px_4px_0px_0px_#000] active:translate-x-[2px] active:translate-y-[2px] active:shadow-[2px_2px_0px_0px_#000] transition-all cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-2 border-2 border-black bg-white hover:bg-[#FFE600] px-4 py-3 text-xs font-black uppercase tracking-wider text-black shadow-[4px_4px_0px_0px_#000] active:translate-x-[2px] active:translate-y-[2px] active:shadow-[2px_2px_0px_0px_#000] disabled:opacity-60 disabled:cursor-not-allowed transition-all cursor-pointer"
             >
               <Plus className="h-4 w-4" strokeWidth={2.5} />
               <span>Add New Practical Manually</span>

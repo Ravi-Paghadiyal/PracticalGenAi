@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import {
   AlertCircle,
   AlignLeft,
+  BookOpen,
   ChevronDown,
   FileImage,
   FileText,
@@ -11,6 +12,8 @@ import {
   Upload,
   X,
 } from 'lucide-react'
+
+const REEMA_THAREJA_PRESET = 'Data Structures Using C by Reema Thareja'
 
 const AUTO_DETECT_OPTION = 'Auto-Detect (from questions)'
 const OTHER_CUSTOM_OPTION = 'Other (Custom)'
@@ -59,6 +62,8 @@ function InputSection({
   onLanguageChange,
   customLanguage,
   onCustomLanguageChange,
+  referenceBook,
+  onReferenceBookChange,
   inputMode,
   onInputModeChange,
   questionsText,
@@ -270,6 +275,59 @@ function InputSection({
               />
             </div>
           )}
+        </div>
+
+        {/* 2b. Reference Book (Optional) */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <label
+              htmlFor="reference-book"
+              className="font-mono text-xs font-bold uppercase tracking-wider text-black"
+            >
+              Reference Book
+            </label>
+            <span className="border border-black bg-[#F4F4F0] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-neutral-700">
+              Optional
+            </span>
+          </div>
+
+          <input
+            id="reference-book"
+            type="text"
+            disabled={isGenerating}
+            value={referenceBook}
+            onChange={(e) => onReferenceBookChange(e.target.value)}
+            placeholder="e.g., Data Structures Using C - Reema Thareja"
+            className={INPUT_CLASS}
+          />
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              disabled={isGenerating}
+              onClick={() => onReferenceBookChange(REEMA_THAREJA_PRESET)}
+              className={`inline-flex items-center gap-1.5 border-2 border-black px-2.5 py-1 font-mono text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                referenceBook === REEMA_THAREJA_PRESET
+                  ? 'bg-[#FFE600] text-black shadow-[2px_2px_0px_0px_#000]'
+                  : 'bg-[#FFFDF7] hover:bg-[#FFE600] text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none'
+              }`}
+            >
+              <BookOpen className="h-3 w-3" strokeWidth={2.5} />
+              <span>Reema Thareja (DS in C)</span>
+            </button>
+
+            {referenceBook && (
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={() => onReferenceBookChange('')}
+                className="inline-flex items-center gap-1 border-2 border-black bg-white hover:bg-[#FF6B6B] px-2 py-1 font-mono text-[11px] font-bold text-black transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <X className="h-3 w-3" strokeWidth={2.5} />
+                <span>Clear</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* 3. Input Mode Tabs */}

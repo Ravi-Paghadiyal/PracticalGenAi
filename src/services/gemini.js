@@ -2,7 +2,8 @@ import {
   BATCH_SIZE,
   buildBatchCodeRequest,
   buildExtractQuestionsRequest,
-  GEMINI_MODEL,
+  generateWithModelFallback,
+  isInvalidApiKeyError,
   MAX_UPLOAD_BYTES,
   parseExtractedQuestions,
   parsePracticalResponse,
@@ -47,21 +48,6 @@ export function clearStoredApiKey() {
   } catch {
     // Ignore storage restrictions
   }
-}
-
-function isInvalidApiKeyError(err) {
-  const status = err?.status || err?.statusCode
-  const rawMessage = String(err?.message || '').toLowerCase()
-  return (
-    status === 401 ||
-    status === 403 ||
-    rawMessage.includes('api_key_invalid') ||
-    rawMessage.includes('api key not valid') ||
-    rawMessage.includes('api key expired') ||
-    rawMessage.includes('invalid api key') ||
-    rawMessage.includes('permission_denied') ||
-    rawMessage.includes('unauthenticated')
-  )
 }
 
 function resolveMimeType(file) {
@@ -122,8 +108,8 @@ async function runLocallyInDev(action, payload, userApiKey) {
   try {
     if (action === 'extract') {
       const { contents, config } = buildExtractQuestionsRequest(payload)
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await generateWithModelFallback({
+        ai,
         contents,
         config,
       })
@@ -131,8 +117,8 @@ async function runLocallyInDev(action, payload, userApiKey) {
     }
 
     const { contents, config } = buildBatchCodeRequest(payload)
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const response = await generateWithModelFallback({
+      ai,
       contents,
       config,
     })
@@ -202,6 +188,7 @@ async function postGenerateApi(action, payload, apiKey) {
 export async function generatePracticalCode({
   language,
   customLanguage,
+  referenceBook,
   inputMode,
   questionsText,
   uploadedFile,
@@ -214,7 +201,6 @@ export async function generatePracticalCode({
     throw new ApiKeyError('Please enter your Gemini API Key first.')
   }
 
-  // Validate language selection before reading files or making API calls
   resolveLanguageSelection(language, customLanguage)
 
   let extractPayload
@@ -233,7 +219,6 @@ export async function generatePracticalCode({
         'Please paste at least one practical question first.',
       )
     }
-    // Strictly ignore any previously uploaded file when Paste Questions tab is active
     extractPayload = {
       inputMode: 'paste',
       questionsText,
@@ -244,7 +229,6 @@ export async function generatePracticalCode({
     )
   }
 
-  // Validate text/file input locally before sending
   buildExtractQuestionsRequest(extractPayload)
 
   // Step 1: Extract ALL questions across all pages
@@ -262,7 +246,7 @@ export async function generatePracticalCode({
     )
   }
 
-  // Step 2: Generate code in small batches of 3 questions
+  // Step 2: Generate code in batches of 5 questions
   const total = questions.length
   const allPracticals = []
 
@@ -282,6 +266,7 @@ export async function generatePracticalCode({
       {
         language,
         customLanguage,
+        referenceBook,
         questionsBatch,
       },
       trimmedKey,
@@ -297,4 +282,55 @@ export async function generatePracticalCode({
   }
 
   return allPracticals
+}
+
+export async function regenerateSinglePractical({
+  language,
+  customLanguage,
+  referenceBook,
+  number,
+  question,
+  apiKey,
+}) {
+  const trimmedKey = (apiKey || '').trim()
+  if (!trimmedKey) {
+    throw new ApiKeyError('Please enter your Gemini API Key first.')
+  }
+
+  const trimmedQuestion = (question || '').trim()
+  if (!trimmedQuestion) {
+    throw new ValidationError(
+      'Enter a practical question before regenerating code.',
+    )
+  }
+
+  resolveLanguageSelection(language, customLanguage)
+
+  const practicalNumber =
+    typeof number === 'number' && Number.isFinite(number) && number > 0
+      ? number
+      : 1
+
+  const batchResult = await postGenerateApi(
+    'generate_batch',
+    {
+      language,
+      customLanguage,
+      referenceBook,
+      questionsBatch: [
+        {
+          number: practicalNumber,
+          question: trimmedQuestion,
+        },
+      ],
+    },
+    trimmedKey,
+  )
+
+  const regenerated = batchResult?.practicals?.[0]
+  if (!regenerated) {
+    throw new Error('Failed to regenerate code. Please try again.')
+  }
+
+  return regenerated
 }
