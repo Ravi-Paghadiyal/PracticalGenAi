@@ -39,6 +39,14 @@ export class ApiKeyError extends Error {
   }
 }
 
+export class RateLimitError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'RateLimitError'
+    this.status = 429
+  }
+}
+
 function sanitizeApiKey(key) {
   return String(key || '').replace(/\s+/g, '')
 }
@@ -648,7 +656,7 @@ export async function callGeminiRestWithFallback({
 
   if (lastError instanceof Error) {
     if (lastError.status === 429) {
-      throw new Error(
+      throw new RateLimitError(
         `Gemini quota or rate limit exceeded: ${lastError.message}`,
       )
     }

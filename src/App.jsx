@@ -1,4 +1,3 @@
-
 import { useEffect, useState } from 'react'
 import { FileText, Settings } from 'lucide-react'
 import InputSection from './components/InputSection'
@@ -16,6 +15,7 @@ import {
   loadSavedExtractionState,
   loadSavedFormState,
   loadSavedPracticals,
+  RateLimitError,
   regenerateSinglePractical,
   saveExtractionState,
   saveFormStateToStorage,
@@ -64,8 +64,8 @@ function App() {
   const [generatedPracticals, setGeneratedPracticals] = useState(() =>
     loadSavedPracticals(),
   )
-  const [extractionState, setExtractionState] = useState(() =>
-    loadSavedExtractionState(),
+  const [extractedQuestions, setExtractedQuestions] = useState(
+    () => loadSavedExtractionState().questions,
   )
   const [currentPracticalIndex, setCurrentPracticalIndex] = useState(0)
   const [isGenerating, setIsGenerating] = useState(false)
@@ -74,6 +74,7 @@ function App() {
   const [isExporting, setIsExporting] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
   const [isApiKeyError, setIsApiKeyError] = useState(false)
+  const [isRateLimitHit, setIsRateLimitHit] = useState(false)
 
   const [storedApiKey, setStoredApiKey] = useState(() => getStoredApiKey())
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
@@ -106,12 +107,40 @@ function App() {
   }, [generatedPracticals])
 
   useEffect(() => {
-    saveExtractionState(extractionState)
-  }, [extractionState])
+    saveExtractionState({
+      questions: extractedQuestions,
+      nextIndex: generatedPracticals.length,
+    })
+  }, [extractedQuestions, generatedPracticals.length])
 
   const clearErrorState = () => {
     if (errorMessage) setErrorMessage('')
     if (isApiKeyError) setIsApiKeyError(false)
+    if (isRateLimitHit) setIsRateLimitHit(false)
+  }
+
+  const resetGeneratedProgress = () => {
+    setGeneratedPracticals([])
+    setExtractedQuestions([])
+    setCurrentPracticalIndex(0)
+    savePracticalsToStorage([])
+    clearExtractionState()
+  }
+
+  const handleGenerationError = (err, fallbackMessage) => {
+    if (err instanceof RateLimitError) {
+      setIsRateLimitHit(true)
+      setIsApiKeyError(false)
+      setErrorMessage(err.message)
+    } else if (err instanceof ApiKeyError) {
+      setIsApiKeyError(true)
+      setIsRateLimitHit(false)
+      setErrorMessage(err.message)
+    } else {
+      setIsApiKeyError(false)
+      setIsRateLimitHit(false)
+      setErrorMessage(err instanceof Error ? err.message : fallbackMessage)
+    }
   }
 
   const handleHeaderChange = (field, value) => {
@@ -138,16 +167,21 @@ function App() {
 
   const handleQuestionsTextChange = (nextText) => {
     clearErrorState()
+    if (nextText !== questionsText) {
+      resetGeneratedProgress()
+    }
     setQuestionsText(nextText)
   }
 
   const handleFileUpload = (file) => {
     clearErrorState()
+    resetGeneratedProgress()
     setUploadedFile(file)
   }
 
   const handleRemoveFile = () => {
     clearErrorState()
+    resetGeneratedProgress()
     setUploadedFile(null)
   }
 
@@ -161,11 +195,69 @@ function App() {
     setSettingsNotice('')
   }
 
+  const runBatchesFromIndex = async ({
+    questions,
+    startIndex,
+    apiKey,
+    clearExisting = false,
+  }) => {
+    if (!Array.isArray(questions) || startIndex >= questions.length) {
+      return
+    }
+
+    if (clearExisting) {
+      setGeneratedPracticals([])
+      setCurrentPracticalIndex(0)
+    }
+
+    setIsGenerating(true)
+    setGenerationStatus(
+      `Generating code: ${startIndex + 1} / ${questions.length}...`,
+    )
+
+    try {
+      await generateBatchesFromIndex({
+        questions,
+        startIndex,
+        language,
+        customLanguage,
+        referenceBook,
+        apiKey,
+        onProgress: (statusText) => setGenerationStatus(statusText),
+        onBatchComplete: (batch) => {
+          setGeneratedPracticals((prev) => [...prev, ...attachIds(batch)])
+        },
+      })
+      setExtractedQuestions([])
+    } catch (err) {
+      handleGenerationError(
+        err,
+        'Failed to generate practical code. Please try again.',
+      )
+    } finally {
+      setIsGenerating(false)
+      setGenerationStatus('')
+    }
+  }
+
   const handleSaveApiKey = (newKey) => {
     const saved = saveStoredApiKey(newKey)
     setStoredApiKey(saved)
     clearErrorState()
     closeSettingsModal()
+
+    if (
+      saved &&
+      !isGenerating &&
+      extractedQuestions.length > 0 &&
+      generatedPracticals.length < extractedQuestions.length
+    ) {
+      void runBatchesFromIndex({
+        questions: extractedQuestions,
+        startIndex: generatedPracticals.length,
+        apiKey: saved,
+      })
+    }
   }
 
   const handleClearApiKey = () => {
@@ -184,10 +276,24 @@ function App() {
       return
     }
 
+    // Resume directly from completed count if pending questions remain for the same input
+    if (
+      extractedQuestions.length > 0 &&
+      generatedPracticals.length > 0 &&
+      generatedPracticals.length < extractedQuestions.length
+    ) {
+      await runBatchesFromIndex({
+        questions: extractedQuestions,
+        startIndex: generatedPracticals.length,
+        apiKey: currentKey,
+      })
+      return
+    }
+
     setIsGenerating(true)
     setGenerationStatus('Extracting questions...')
     setGeneratedPracticals([])
-    setExtractionState({ questions: [], nextIndex: 0 })
+    setExtractedQuestions([])
     setCurrentPracticalIndex(0)
 
     try {
@@ -201,25 +307,18 @@ function App() {
         apiKey: currentKey,
         onProgress: (statusText) => setGenerationStatus(statusText),
         onQuestionsExtracted: (questions) => {
-          setExtractionState({ questions, nextIndex: 0 })
+          setExtractedQuestions(questions)
         },
-        onBatchComplete: (batch, nextIndex) => {
+        onBatchComplete: (batch) => {
           setGeneratedPracticals((prev) => [...prev, ...attachIds(batch)])
-          setExtractionState((prev) => ({ ...prev, nextIndex }))
         },
       })
+      setExtractedQuestions([])
     } catch (err) {
-      if (err instanceof ApiKeyError) {
-        setIsApiKeyError(true)
-        setErrorMessage(err.message)
-      } else {
-        setIsApiKeyError(false)
-        setErrorMessage(
-          err instanceof Error
-            ? err.message
-            : 'Failed to generate practical code. Please try again.',
-        )
-      }
+      handleGenerationError(
+        err,
+        'Failed to generate practical code. Please try again.',
+      )
     } finally {
       setIsGenerating(false)
       setGenerationStatus('')
@@ -227,11 +326,10 @@ function App() {
   }
 
   const handleResumeGeneration = async () => {
-    const { questions, nextIndex } = extractionState
     if (
       isGenerating ||
-      !Array.isArray(questions) ||
-      nextIndex >= questions.length
+      extractedQuestions.length === 0 ||
+      generatedPracticals.length >= extractedQuestions.length
     ) {
       return
     }
@@ -245,60 +343,44 @@ function App() {
       return
     }
 
-    setIsGenerating(true)
-    setGenerationStatus(
-      `Resuming code: ${nextIndex + 1} / ${questions.length}...`,
-    )
+    await runBatchesFromIndex({
+      questions: extractedQuestions,
+      startIndex: generatedPracticals.length,
+      apiKey: currentKey,
+    })
+  }
 
-    try {
-      await generateBatchesFromIndex({
-        questions,
-        startIndex: nextIndex,
-        language,
-        customLanguage,
-        referenceBook,
-        apiKey: currentKey,
-        onProgress: (statusText) => setGenerationStatus(statusText),
-        onBatchComplete: (batch, updatedNextIndex) => {
-          setGeneratedPracticals((prev) => [...prev, ...attachIds(batch)])
-          setExtractionState((prev) => ({
-            ...prev,
-            nextIndex: updatedNextIndex,
-          }))
-        },
-      })
-    } catch (err) {
-      if (err instanceof ApiKeyError) {
-        setIsApiKeyError(true)
-        setErrorMessage(err.message)
-      } else {
-        setIsApiKeyError(false)
-        setErrorMessage(
-          err instanceof Error
-            ? err.message
-            : 'Failed to resume practical generation. Please try again.',
-        )
-      }
-    } finally {
-      setIsGenerating(false)
-      setGenerationStatus('')
+  const handleRestartFromBeginning = async () => {
+    if (isGenerating || extractedQuestions.length === 0) return
+
+    clearErrorState()
+
+    const currentKey = getEffectiveApiKey()
+    if (!currentKey) {
+      setStoredApiKey('')
+      openSettingsModal('Please enter your Gemini API Key first.')
+      return
     }
+
+    await runBatchesFromIndex({
+      questions: extractedQuestions,
+      startIndex: 0,
+      apiKey: currentKey,
+      clearExisting: true,
+    })
   }
 
   const handleDismissResume = () => {
-    setExtractionState({ questions: [], nextIndex: 0 })
+    setExtractedQuestions([])
+    setIsRateLimitHit(false)
   }
 
   const handleClearAll = () => {
     if (isGenerating || isExporting || regeneratingId) return
     clearErrorState()
-    setGeneratedPracticals([])
-    setExtractionState({ questions: [], nextIndex: 0 })
-    setCurrentPracticalIndex(0)
+    resetGeneratedProgress()
     setQuestionsText('')
     setUploadedFile(null)
-    savePracticalsToStorage([])
-    clearExtractionState()
   }
 
   const handleUpdatePractical = (id, field, value) => {
@@ -354,17 +436,10 @@ function App() {
         ),
       )
     } catch (err) {
-      if (err instanceof ApiKeyError) {
-        setIsApiKeyError(true)
-        setErrorMessage(err.message)
-      } else {
-        setIsApiKeyError(false)
-        setErrorMessage(
-          err instanceof Error
-            ? err.message
-            : 'Failed to regenerate practical code. Please try again.',
-        )
-      }
+      handleGenerationError(
+        err,
+        'Failed to regenerate practical code. Please try again.',
+      )
     } finally {
       setRegeneratingId(null)
     }
@@ -420,9 +495,10 @@ function App() {
         : language
 
   const hasApiKey = Boolean(storedApiKey)
+  const totalExtractedCount = extractedQuestions.length
   const remainingQuestionsCount = Math.max(
     0,
-    extractionState.questions.length - extractionState.nextIndex,
+    totalExtractedCount - generatedPracticals.length,
   )
 
   return (
@@ -513,14 +589,18 @@ function App() {
             language={displayLanguage}
             isGenerating={isGenerating}
             generationStatus={generationStatus}
+            totalExtractedCount={totalExtractedCount}
             remainingCount={remainingQuestionsCount}
+            isRateLimitHit={isRateLimitHit}
             regeneratingId={regeneratingId}
             isExporting={isExporting}
             onUpdatePractical={handleUpdatePractical}
             onDeletePractical={handleDeletePractical}
             onRegeneratePractical={handleRegeneratePractical}
             onResumeGeneration={handleResumeGeneration}
+            onRestartFromBeginning={handleRestartFromBeginning}
             onDismissResume={handleDismissResume}
+            onOpenSettings={() => openSettingsModal('')}
             onClearAll={handleClearAll}
             onAddPractical={handleAddPractical}
             onDownloadDocx={handleDownloadDocx}
