@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   AlignLeft,
@@ -81,6 +81,12 @@ function InputSection({
   const [isDragging, setIsDragging] = useState(false)
   const [fileError, setFileError] = useState('')
   const fileInputRef = useRef(null)
+
+  useEffect(() => {
+    if (!uploadedFile && fileInputRef.current) {
+      fileInputRef.current.value = ''
+    }
+  }, [uploadedFile])
 
   const handleSelectedFile = (file) => {
     if (!file || isGenerating) return

@@ -6,15 +6,19 @@ import PreviewSection from './components/PreviewSection'
 import SettingsModal from './components/SettingsModal'
 import {
   ApiKeyError,
+  clearExtractionState,
+  clearLegacyWorkspaceStorage,
   clearStoredApiKey,
   generateBatchesFromIndex,
   generatePracticalCode,
   getEffectiveApiKey,
   getStoredApiKey,
   loadSavedExtractionState,
+  loadSavedFormState,
   loadSavedPracticals,
   regenerateSinglePractical,
   saveExtractionState,
+  saveFormStateToStorage,
   savePracticalsToStorage,
   saveStoredApiKey,
 } from './services/gemini'
@@ -34,16 +38,27 @@ function attachIds(items) {
 }
 
 function App() {
-  const [headerDetails, setHeaderDetails] = useState({
-    subjectName: '',
-    studentName: '',
-    rollNumber: '',
-  })
-  const [language, setLanguage] = useState('Auto-Detect (from questions)')
-  const [customLanguage, setCustomLanguage] = useState('')
-  const [referenceBook, setReferenceBook] = useState('')
-  const [inputMode, setInputMode] = useState('paste')
-  const [questionsText, setQuestionsText] = useState('')
+  const [initialForm] = useState(() => loadSavedFormState())
+  const [headerDetails, setHeaderDetails] = useState(() => ({
+    subjectName: initialForm?.headerDetails?.subjectName || '',
+    studentName: initialForm?.headerDetails?.studentName || '',
+    rollNumber: initialForm?.headerDetails?.rollNumber || '',
+  }))
+  const [language, setLanguage] = useState(
+    () => initialForm?.language || 'Auto-Detect (from questions)',
+  )
+  const [customLanguage, setCustomLanguage] = useState(
+    () => initialForm?.customLanguage || '',
+  )
+  const [referenceBook, setReferenceBook] = useState(
+    () => initialForm?.referenceBook || '',
+  )
+  const [inputMode, setInputMode] = useState(
+    () => initialForm?.inputMode || 'paste',
+  )
+  const [questionsText, setQuestionsText] = useState(
+    () => initialForm?.questionsText || '',
+  )
   const [uploadedFile, setUploadedFile] = useState(null)
 
   const [generatedPracticals, setGeneratedPracticals] = useState(() =>
@@ -63,6 +78,28 @@ function App() {
   const [storedApiKey, setStoredApiKey] = useState(() => getStoredApiKey())
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
   const [settingsNotice, setSettingsNotice] = useState('')
+
+  useEffect(() => {
+    clearLegacyWorkspaceStorage()
+  }, [])
+
+  useEffect(() => {
+    saveFormStateToStorage({
+      headerDetails,
+      language,
+      customLanguage,
+      referenceBook,
+      inputMode,
+      questionsText,
+    })
+  }, [
+    headerDetails,
+    language,
+    customLanguage,
+    referenceBook,
+    inputMode,
+    questionsText,
+  ])
 
   useEffect(() => {
     savePracticalsToStorage(generatedPracticals)
@@ -250,6 +287,18 @@ function App() {
 
   const handleDismissResume = () => {
     setExtractionState({ questions: [], nextIndex: 0 })
+  }
+
+  const handleClearAll = () => {
+    if (isGenerating || isExporting || regeneratingId) return
+    clearErrorState()
+    setGeneratedPracticals([])
+    setExtractionState({ questions: [], nextIndex: 0 })
+    setCurrentPracticalIndex(0)
+    setQuestionsText('')
+    setUploadedFile(null)
+    savePracticalsToStorage([])
+    clearExtractionState()
   }
 
   const handleUpdatePractical = (id, field, value) => {
@@ -472,6 +521,7 @@ function App() {
             onRegeneratePractical={handleRegeneratePractical}
             onResumeGeneration={handleResumeGeneration}
             onDismissResume={handleDismissResume}
+            onClearAll={handleClearAll}
             onAddPractical={handleAddPractical}
             onDownloadDocx={handleDownloadDocx}
           />

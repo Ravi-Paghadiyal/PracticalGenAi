@@ -40,6 +40,7 @@ function PreviewSection({
   onRegeneratePractical,
   onResumeGeneration,
   onDismissResume,
+  onClearAll,
   onAddPractical,
   onDownloadDocx,
 }) {
@@ -149,6 +150,17 @@ function PreviewSection({
             <span className="inline-flex items-center border-2 border-black bg-white px-2 py-0.5 font-mono text-[11px] font-bold uppercase text-black">
               {practicals.length} Total
             </span>
+          )}
+          {(hasPracticals || remainingCount > 0) && (
+            <button
+              type="button"
+              disabled={isGenerating || isExporting || isAnyRegenerating}
+              onClick={onClearAll}
+              className="inline-flex items-center gap-1 border-2 border-black bg-white hover:bg-[#FF6B6B] px-2 py-0.5 font-mono text-[11px] font-bold uppercase text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none disabled:border-neutral-400 disabled:bg-neutral-200 disabled:text-neutral-500 disabled:shadow-none disabled:cursor-not-allowed transition-all cursor-pointer"
+            >
+              <Trash2 className="h-3 w-3" strokeWidth={2.5} />
+              <span>Clear All</span>
+            </button>
           )}
         </div>
 

@@ -22,6 +22,7 @@ import {
 export const API_KEY_STORAGE_KEY = 'practicalgen_gemini_api_key'
 export const PRACTICALS_STORAGE_KEY = 'practicalgen_saved_practicals'
 export const EXTRACTION_STATE_STORAGE_KEY = 'practicalgen_extraction_state'
+export const FORM_STATE_STORAGE_KEY = 'practicalgen_form_state'
 
 const GEMINI_REST_BASE =
   'https://generativelanguage.googleapis.com/v1beta/models'
@@ -94,9 +95,42 @@ export function clearStoredApiKey() {
   }
 }
 
+export function clearLegacyWorkspaceStorage() {
+  try {
+    window.localStorage.removeItem(PRACTICALS_STORAGE_KEY)
+    window.localStorage.removeItem(EXTRACTION_STATE_STORAGE_KEY)
+    window.localStorage.removeItem(FORM_STATE_STORAGE_KEY)
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export function loadSavedFormState() {
+  try {
+    const raw = window.sessionStorage.getItem(FORM_STATE_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+export function saveFormStateToStorage(formState) {
+  try {
+    window.sessionStorage.setItem(
+      FORM_STATE_STORAGE_KEY,
+      JSON.stringify(formState),
+    )
+  } catch {
+    // Ignore storage quota restrictions
+  }
+}
+
 export function loadSavedPracticals() {
   try {
-    const raw = window.localStorage.getItem(PRACTICALS_STORAGE_KEY)
+    const raw = window.sessionStorage.getItem(PRACTICALS_STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
@@ -114,9 +148,9 @@ export function loadSavedPracticals() {
 export function savePracticalsToStorage(practicals) {
   try {
     if (!Array.isArray(practicals) || practicals.length === 0) {
-      window.localStorage.removeItem(PRACTICALS_STORAGE_KEY)
+      window.sessionStorage.removeItem(PRACTICALS_STORAGE_KEY)
     } else {
-      window.localStorage.setItem(
+      window.sessionStorage.setItem(
         PRACTICALS_STORAGE_KEY,
         JSON.stringify(practicals),
       )
@@ -128,7 +162,7 @@ export function savePracticalsToStorage(practicals) {
 
 export function loadSavedExtractionState() {
   try {
-    const raw = window.localStorage.getItem(EXTRACTION_STATE_STORAGE_KEY)
+    const raw = window.sessionStorage.getItem(EXTRACTION_STATE_STORAGE_KEY)
     if (!raw) return { questions: [], nextIndex: 0 }
     const parsed = JSON.parse(raw)
     const questions = Array.isArray(parsed?.questions)
@@ -151,9 +185,9 @@ export function saveExtractionState({ questions, nextIndex }) {
       questions.length === 0 ||
       nextIndex >= questions.length
     ) {
-      window.localStorage.removeItem(EXTRACTION_STATE_STORAGE_KEY)
+      window.sessionStorage.removeItem(EXTRACTION_STATE_STORAGE_KEY)
     } else {
-      window.localStorage.setItem(
+      window.sessionStorage.setItem(
         EXTRACTION_STATE_STORAGE_KEY,
         JSON.stringify({ questions, nextIndex }),
       )
@@ -165,7 +199,7 @@ export function saveExtractionState({ questions, nextIndex }) {
 
 export function clearExtractionState() {
   try {
-    window.localStorage.removeItem(EXTRACTION_STATE_STORAGE_KEY)
+    window.sessionStorage.removeItem(EXTRACTION_STATE_STORAGE_KEY)
   } catch {
     // Ignore storage restrictions
   }
