@@ -22,6 +22,7 @@ import {
 export const API_KEY_STORAGE_KEY = 'practicalgen_gemini_api_key'
 export const PRACTICALS_STORAGE_KEY = 'practicalgen_saved_practicals'
 export const EXTRACTION_STATE_STORAGE_KEY = 'practicalgen_extraction_state'
+export const REFERENCE_CONTEXT_STORAGE_KEY = 'practicalgen_reference_context'
 export const FORM_STATE_STORAGE_KEY = 'practicalgen_form_state'
 
 const GEMINI_REST_BASE =
@@ -107,9 +108,33 @@ export function clearLegacyWorkspaceStorage() {
   try {
     window.localStorage.removeItem(PRACTICALS_STORAGE_KEY)
     window.localStorage.removeItem(EXTRACTION_STATE_STORAGE_KEY)
+    window.localStorage.removeItem(REFERENCE_CONTEXT_STORAGE_KEY)
     window.localStorage.removeItem(FORM_STATE_STORAGE_KEY)
   } catch {
     // Ignore storage restrictions
+  }
+}
+
+export function loadSavedReferenceContext() {
+  try {
+    return (
+      window.sessionStorage.getItem(REFERENCE_CONTEXT_STORAGE_KEY) || ''
+    ).trim()
+  } catch {
+    return ''
+  }
+}
+
+export function saveReferenceContextToStorage(referenceContext) {
+  try {
+    const trimmed = (referenceContext || '').trim()
+    if (!trimmed) {
+      window.sessionStorage.removeItem(REFERENCE_CONTEXT_STORAGE_KEY)
+    } else {
+      window.sessionStorage.setItem(REFERENCE_CONTEXT_STORAGE_KEY, trimmed)
+    }
+  } catch {
+    // Ignore storage quota restrictions
   }
 }
 
@@ -672,6 +697,7 @@ export async function generateBatchesFromIndex({
   language,
   customLanguage,
   referenceBook,
+  referenceContext,
   apiKey,
   onProgress,
   onBatchComplete,
@@ -705,6 +731,7 @@ export async function generateBatchesFromIndex({
       language,
       customLanguage,
       referenceBook,
+      referenceContext,
       questionsBatch,
     })
 
@@ -781,7 +808,7 @@ export async function generatePracticalCode({
   // Fast single-call mode for short pasted text (1-2 lines, single question)
   if (inputMode === 'paste' && isSingleShortQuestion(questionsText)) {
     const singleQuestion = normalizeSingleQuestionText(questionsText)
-    onQuestionsExtracted?.([singleQuestion])
+    onQuestionsExtracted?.([singleQuestion], '')
 
     return generateBatchesFromIndex({
       questions: [singleQuestion],
@@ -789,6 +816,7 @@ export async function generatePracticalCode({
       language,
       customLanguage,
       referenceBook,
+      referenceContext: '',
       apiKey: trimmedKey,
       onProgress,
       onBatchComplete,
@@ -796,7 +824,7 @@ export async function generatePracticalCode({
     })
   }
 
-  // Step 1: Extract ALL questions across all pages
+  // Step 1: Extract referenceContext + ALL questions across all pages
   const extractStatus = 'Extracting questions...'
   onProgress?.(extractStatus)
   const rawExtractText = await callGeminiRestWithFallback({
@@ -806,8 +834,9 @@ export async function generatePracticalCode({
     statusLabel: extractStatus,
     ...restOptions,
   })
-  const questions = parseExtractedQuestions(rawExtractText)
-  onQuestionsExtracted?.(questions)
+  const { referenceContext, questions } =
+    parseExtractedQuestions(rawExtractText)
+  onQuestionsExtracted?.(questions, referenceContext)
 
   // Step 2: Generate code in paced batches of 2 questions with 2s delay
   return generateBatchesFromIndex({
@@ -816,6 +845,7 @@ export async function generatePracticalCode({
     language,
     customLanguage,
     referenceBook,
+    referenceContext,
     apiKey: trimmedKey,
     onProgress,
     onBatchComplete,
@@ -827,6 +857,7 @@ export async function regenerateSinglePractical({
   language,
   customLanguage,
   referenceBook,
+  referenceContext,
   number,
   question,
   apiKey,
@@ -861,6 +892,7 @@ export async function regenerateSinglePractical({
     language,
     customLanguage,
     referenceBook,
+    referenceContext,
     questionsBatch,
   })
 

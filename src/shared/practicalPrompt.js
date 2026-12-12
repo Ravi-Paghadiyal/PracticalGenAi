@@ -20,10 +20,17 @@ const AUTO_DETECT_LANGUAGE = 'Auto-Detect (from questions)'
 const OTHER_CUSTOM_LANGUAGE = 'Other (Custom)'
 
 export const EXTRACTION_RESPONSE_SCHEMA = {
-  type: 'ARRAY',
-  items: {
-    type: 'STRING',
+  type: 'OBJECT',
+  properties: {
+    referenceContext: { type: 'STRING' },
+    questions: {
+      type: 'ARRAY',
+      items: {
+        type: 'STRING',
+      },
+    },
   },
+  required: ['referenceContext', 'questions'],
 }
 
 export const PRACTICAL_RESPONSE_SCHEMA = {
@@ -185,16 +192,30 @@ function buildReferenceBookInstructions(referenceBook) {
     - Keep ZERO comments and proper multi-line { } formatting.`
 }
 
+function buildReferenceContextInstructions(referenceContext) {
+  const trimmed = (referenceContext || '').trim()
+  if (!trimmed) return ''
+
+  return `
+- Reference Context Rules (STRICT):
+  - STRICTLY use the exact table names, exact column names, and exact sample records provided in the Reference Context below. Do NOT invent or rename columns (e.g., if the table uses EmpID, EmpName, DeptID, JoinDate, HoursWorked, use those exact names—never change them to emp_id or employee_name).
+  - When writing INSERT queries for those tables, use the exact records/values from the Reference Context.
+  - For SELECT, UPDATE, DELETE, JOIN, SUBQUERY, PROCEDURE, CURSOR, and TRIGGER questions, assume the tables from Reference Context already exist—do NOT re-write CREATE TABLE statements unless the question explicitly asks to create or copy a table.`
+}
+
 export function buildSystemInstruction({
   isAutoDetect,
   targetLanguage,
   referenceBook,
+  referenceContext,
 }) {
   const roleLine = isAutoDetect
     ? 'You are an average college student writing code for a practical lab exam. Automatically detect the most appropriate programming language, query language, or framework from each practical question.'
     : `You are an average college student writing code for a practical lab exam in ${targetLanguage}.`
 
   const referenceInstructions = buildReferenceBookInstructions(referenceBook)
+  const referenceContextInstructions =
+    buildReferenceContextInstructions(referenceContext)
 
   return `${roleLine}
 Follow these rules strictly so the code NEVER looks AI-written:
@@ -263,7 +284,7 @@ Follow these rules strictly so the code NEVER looks AI-written:
   - For example, when reversing a string, DO NOT use in-place n / 2 swapping; instead, create a new empty string like rev = "" and run a basic backward for loop from n - 1 down to 0 to append characters.
   - Avoid clever shortcuts, bit manipulation, or compact optimizations. Prefer readable, step-by-step basic loops (for, while) and simple variables.
 - Use short, simple variable names like a, b, n, i, j, temp, sum, ans, rev (or the reference book's standard textbook variable names when a reference book is specified).
-- Do NOT use advanced one-liners, lambda expressions, fancy optimizations, or unnecessary try-catch blocks unless the question explicitly asks for exception handling.${referenceInstructions}
+- Do NOT use advanced one-liners, lambda expressions, fancy optimizations, or unnecessary try-catch blocks unless the question explicitly asks for exception handling.${referenceInstructions}${referenceContextInstructions}
 - Return ONLY a valid JSON array in this exact format: [{ "number": 1, "question": "...", "code": "..." }].`
 }
 
@@ -272,15 +293,18 @@ export function buildExtractQuestionsRequest({
   questionsText,
   fileData,
 }) {
-  const systemInstruction = `You are a precise document question extractor.
-Extract EVERY SINGLE practical or programming question from the entire document or text across ALL pages in exact order.
+  const systemInstruction = `You are a precise document schema and question extractor.
+Extract BOTH:
+1) "referenceContext": Any reference tables, schemas, column names, data type/constraint hints, and sample records/rows found before or between the questions (e.g., Table 1: Department, Table 2: Employee, etc.). Preserve EVERY table name, exact column name, data type/constraint hint, and all rows verbatim as clear text/markdown. If there are no reference tables, set "referenceContext" to "".
+2) "questions": EVERY SINGLE practical or programming question from the entire document or text across ALL pages in exact order.
+
 Rules:
 - Extract EVERY SINGLE question from the entire document. Do not skip any question or stop early.
 - Keep sub-parts grouped under their parent practical question: if a practical question has sub-parts (such as i), ii), iii) or (a), (b), (c)), keep ALL those sub-parts together inside that single parent question string instead of splitting every sub-part into separate practicals.
-- If there is only 1 question, return a 1-element array: ["Question 1..."].
+- If there is only 1 question, return a 1-element "questions" array: ["Question 1..."].
 - Keep each question complete and clear as its own item.
 - Do NOT generate code yet.
-- Return ONLY a valid JSON array of strings: ["Question 1...", "Question 2...", ...].`
+- Return ONLY a valid JSON object in this exact format: { "referenceContext": "...", "questions": ["1. ...", "2. ..."] }.`
 
   let contents
   if (inputMode === 'upload') {
@@ -295,10 +319,10 @@ Rules:
         },
       },
       {
-        text: `Extract EVERY SINGLE question from the entire document across ALL pages in order.
-Do not skip any question or stop early.
-If a question has sub-parts (i), ii), iii) or (a), (b), (c)), keep them grouped together inside their parent practical question.
-Return ONLY a valid JSON array of strings: ["Question 1...", "Question 2...", ...].`,
+        text: `Extract all reference table schemas/sample data into "referenceContext" AND EVERY SINGLE question across ALL pages in order into "questions".
+Preserve every table name, exact column name, constraint hint, and all sample rows verbatim inside "referenceContext" (or "" if none).
+Do not skip any question or stop early. If a question has sub-parts (i), ii), iii) or (a), (b), (c)), keep them grouped together inside their parent practical question.
+Return ONLY a valid JSON object: { "referenceContext": "...", "questions": ["1. ...", "2. ..."] }.`,
       },
     ]
   } else if (inputMode === 'paste') {
@@ -308,10 +332,11 @@ Return ONLY a valid JSON array of strings: ["Question 1...", "Question 2...", ..
         'Please paste at least one practical question first.',
       )
     }
-    contents = `Extract EVERY SINGLE question from the text below in order.
-If there is only 1 question, return a 1-element array. Do not skip any question or stop early.
+    contents = `Extract any reference table schemas/sample data into "referenceContext" AND EVERY SINGLE question in order into "questions".
+Preserve every table name, exact column name, constraint hint, and all sample rows verbatim inside "referenceContext" (or "" if none).
+If there is only 1 question, return a 1-element "questions" array. Do not skip any question or stop early.
 If a question has sub-parts (i), ii), iii) or (a), (b), (c)), keep them grouped together inside their parent practical question.
-Return ONLY a valid JSON array of strings: ["Question 1...", "Question 2...", ...].
+Return ONLY a valid JSON object: { "referenceContext": "...", "questions": ["1. ...", "2. ..."] }.
 
 Text:
 ${trimmed}`
@@ -336,6 +361,7 @@ export function buildBatchCodeRequest({
   language,
   customLanguage,
   referenceBook,
+  referenceContext,
   questionsBatch,
 }) {
   if (!Array.isArray(questionsBatch) || questionsBatch.length === 0) {
@@ -344,10 +370,14 @@ export function buildBatchCodeRequest({
 
   const languageSpec = resolveLanguageSelection(language, customLanguage)
   const trimmedBook = (referenceBook || '').trim()
+  const trimmedContext = (referenceContext || '').trim()
   const languageDirective = languageSpec.isAutoDetect
     ? 'Programming Language: Auto-detect the best fitting programming language, query language, or framework directly from each question.'
     : `Programming Language: ${languageSpec.targetLanguage}`
   const bookDirective = trimmedBook ? `\nReference Book: ${trimmedBook}` : ''
+  const contextSection = trimmedContext
+    ? `\n\nReference Context (USE THESE EXACT TABLE NAMES, COLUMN NAMES, AND SAMPLE RECORDS):\n${trimmedContext}`
+    : ''
   const codeTarget = languageSpec.isAutoDetect
     ? 'appropriate code in the detected language'
     : `complete ${languageSpec.targetLanguage} code`
@@ -362,7 +392,8 @@ export function buildBatchCodeRequest({
     })
     .join('\n')
 
-  const contents = `${languageDirective}${bookDirective}
+  const contents = `${languageDirective}${bookDirective}${contextSection}
+
 Write ${codeTarget} for EACH of the ${questionsBatch.length} practical questions listed below.
 Keep the exact question number and question text for each item.
 Return ONLY a valid JSON array of ${questionsBatch.length} objects in this exact format:
@@ -377,6 +408,7 @@ ${numberedList}`
       systemInstruction: buildSystemInstruction({
         ...languageSpec,
         referenceBook: trimmedBook,
+        referenceContext: trimmedContext,
       }),
       responseMimeType: 'application/json',
       responseSchema: PRACTICAL_RESPONSE_SCHEMA,
@@ -406,11 +438,24 @@ export function parseExtractedQuestions(rawText) {
     )
   }
 
-  if (!Array.isArray(parsed)) {
+  let referenceContext = ''
+  let rawQuestions = null
+
+  if (Array.isArray(parsed)) {
+    rawQuestions = parsed
+  } else if (parsed && typeof parsed === 'object') {
+    referenceContext =
+      typeof parsed.referenceContext === 'string'
+        ? parsed.referenceContext.trim()
+        : ''
+    rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : null
+  }
+
+  if (!Array.isArray(rawQuestions)) {
     throw new Error('Could not extract a list of questions. Please try again.')
   }
 
-  const questions = parsed
+  const questions = rawQuestions
     .map((q) => (typeof q === 'string' ? q : String(q?.question ?? q ?? '')))
     .map((q) => stripQuestionNumberPrefix(q))
     .filter(Boolean)
@@ -421,7 +466,10 @@ export function parseExtractedQuestions(rawText) {
     )
   }
 
-  return questions
+  return {
+    referenceContext,
+    questions,
+  }
 }
 
 export function parsePracticalResponse(rawText, expectedBatch = []) {

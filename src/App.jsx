@@ -15,11 +15,13 @@ import {
   loadSavedExtractionState,
   loadSavedFormState,
   loadSavedPracticals,
+  loadSavedReferenceContext,
   RateLimitError,
   regenerateSinglePractical,
   saveExtractionState,
   saveFormStateToStorage,
   savePracticalsToStorage,
+  saveReferenceContextToStorage,
   saveStoredApiKey,
 } from './services/gemini'
 
@@ -67,6 +69,9 @@ function App() {
   const [extractedQuestions, setExtractedQuestions] = useState(
     () => loadSavedExtractionState().questions,
   )
+  const [referenceContext, setReferenceContext] = useState(() =>
+    loadSavedReferenceContext(),
+  )
   const [currentPracticalIndex, setCurrentPracticalIndex] = useState(0)
   const [isGenerating, setIsGenerating] = useState(false)
   const [generationStatus, setGenerationStatus] = useState('')
@@ -113,6 +118,10 @@ function App() {
     })
   }, [extractedQuestions, generatedPracticals.length])
 
+  useEffect(() => {
+    saveReferenceContextToStorage(referenceContext)
+  }, [referenceContext])
+
   const clearErrorState = () => {
     if (errorMessage) setErrorMessage('')
     if (isApiKeyError) setIsApiKeyError(false)
@@ -122,9 +131,11 @@ function App() {
   const resetGeneratedProgress = () => {
     setGeneratedPracticals([])
     setExtractedQuestions([])
+    setReferenceContext('')
     setCurrentPracticalIndex(0)
     savePracticalsToStorage([])
     clearExtractionState()
+    saveReferenceContextToStorage('')
   }
 
   const handleGenerationError = (err, fallbackMessage) => {
@@ -199,6 +210,7 @@ function App() {
     questions,
     startIndex,
     apiKey,
+    contextText = referenceContext,
     clearExisting = false,
   }) => {
     if (!Array.isArray(questions) || startIndex >= questions.length) {
@@ -222,6 +234,7 @@ function App() {
         language,
         customLanguage,
         referenceBook,
+        referenceContext: contextText,
         apiKey,
         onProgress: (statusText) => setGenerationStatus(statusText),
         onBatchComplete: (batch) => {
@@ -294,6 +307,7 @@ function App() {
     setGenerationStatus('Extracting questions...')
     setGeneratedPracticals([])
     setExtractedQuestions([])
+    setReferenceContext('')
     setCurrentPracticalIndex(0)
 
     try {
@@ -306,8 +320,9 @@ function App() {
         uploadedFile,
         apiKey: currentKey,
         onProgress: (statusText) => setGenerationStatus(statusText),
-        onQuestionsExtracted: (questions) => {
+        onQuestionsExtracted: (questions, extractedContext) => {
           setExtractedQuestions(questions)
+          setReferenceContext(extractedContext || '')
         },
         onBatchComplete: (batch) => {
           setGeneratedPracticals((prev) => [...prev, ...attachIds(batch)])
@@ -425,6 +440,7 @@ function App() {
         language,
         customLanguage,
         referenceBook,
+        referenceContext,
         number: target.number,
         question: target.question,
         apiKey: currentKey,
@@ -591,6 +607,7 @@ function App() {
             generationStatus={generationStatus}
             totalExtractedCount={totalExtractedCount}
             remainingCount={remainingQuestionsCount}
+            hasReferenceContext={Boolean(referenceContext.trim())}
             isRateLimitHit={isRateLimitHit}
             regeneratingId={regeneratingId}
             isExporting={isExporting}

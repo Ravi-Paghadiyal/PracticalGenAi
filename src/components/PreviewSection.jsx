@@ -37,6 +37,7 @@ function PreviewSection({
   generationStatus,
   totalExtractedCount,
   remainingCount,
+  hasReferenceContext,
   isRateLimitHit,
   regeneratingId,
   isExporting,
@@ -220,6 +221,15 @@ function PreviewSection({
               <div className="border-2 border-black bg-[#FFE600] px-3.5 py-2 flex items-center gap-2 font-mono text-xs font-black uppercase text-black shadow-[3px_3px_0px_0px_#000]">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2.5} />
                 <span>{generationStatus || 'Generating code...'}</span>
+              </div>
+            )}
+
+            {hasReferenceContext && (
+              <div className="flex items-center">
+                <span className="inline-flex items-center gap-1.5 border-2 border-black bg-[#BEF264] px-2.5 py-1 font-mono text-[11px] font-black uppercase text-black shadow-[2px_2px_0px_0px_#000]">
+                  <Check className="h-3.5 w-3.5" strokeWidth={3} />
+                  <span>Reference Table Schemas Locked</span>
+                </span>
               </div>
             )}
 
@@ -619,6 +629,15 @@ function PreviewSection({
           </div>
         ) : (
           <div className="space-y-4">
+            {hasReferenceContext && (
+              <div className="flex items-center">
+                <span className="inline-flex items-center gap-1.5 border-2 border-black bg-[#BEF264] px-2.5 py-1 font-mono text-[11px] font-black uppercase text-black shadow-[2px_2px_0px_0px_#000]">
+                  <Check className="h-3.5 w-3.5" strokeWidth={3} />
+                  <span>Reference Table Schemas Locked</span>
+                </span>
+              </div>
+            )}
+
             {remainingCount > 0 && (
               <div
                 role="alert"

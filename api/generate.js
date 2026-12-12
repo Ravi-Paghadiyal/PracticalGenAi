@@ -75,14 +75,17 @@ export default async function handler(req, res) {
         contents,
         config,
       })
-      const questions = parseExtractedQuestions(response.text)
-      return res.status(200).json({ questions })
+      const { referenceContext, questions } = parseExtractedQuestions(
+        response.text,
+      )
+      return res.status(200).json({ referenceContext, questions })
     }
 
     const { contents, config } = buildBatchCodeRequest({
       language: body.language,
       customLanguage: body.customLanguage,
       referenceBook: body.referenceBook,
+      referenceContext: body.referenceContext,
       questionsBatch: body.questionsBatch,
     })
     const response = await generateWithModelFallback({
