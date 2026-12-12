@@ -6,12 +6,20 @@ export const GEMINI_MODELS = [
   'gemini-4-hydrogen',
   'gemini-3.1-flash-lite',
 ]
+export const EXTRACTION_GEMINI_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+]
 export const GEMINI_MODEL = GEMINI_MODELS[0]
-export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+export const MAX_UPLOAD_BYTES = 14 * 1024 * 1024
 export const MAX_OUTPUT_TOKENS = 8192
+export const EXTRACTION_MAX_OUTPUT_TOKENS = 16384
+export const EXTRACTION_TEMPERATURE = 0.1
 export const BATCH_SIZE = 2
 export const INTER_BATCH_DELAY_MS = 2000
 export const REQUEST_TIMEOUT_MS = 25000
+export const EXTRACTION_TIMEOUT_MS = 45000
 export const RATE_LIMIT_PAUSE_SECONDS = 12
 export const MAX_RETRY_ROUNDS = 3
 export const RETRY_DELAY_MS = 800
@@ -22,6 +30,7 @@ const OTHER_CUSTOM_LANGUAGE = 'Other (Custom)'
 export const EXTRACTION_RESPONSE_SCHEMA = {
   type: 'OBJECT',
   properties: {
+    detectedLanguage: { type: 'STRING' },
     referenceContext: { type: 'STRING' },
     questions: {
       type: 'ARRAY',
@@ -30,7 +39,7 @@ export const EXTRACTION_RESPONSE_SCHEMA = {
       },
     },
   },
-  required: ['referenceContext', 'questions'],
+  required: ['detectedLanguage', 'referenceContext', 'questions'],
 }
 
 export const PRACTICAL_RESPONSE_SCHEMA = {
@@ -162,6 +171,48 @@ export function normalizeSingleQuestionText(questionsText) {
   return withoutPrefix || trimmed
 }
 
+const DETECTED_LANGUAGE_MAP = {
+  c: 'C',
+  'c language': 'C',
+  'c++': 'C++',
+  cpp: 'C++',
+  java: 'Java',
+  python: 'Python',
+  py: 'Python',
+  sql: 'SQL',
+  mysql: 'SQL',
+  postgresql: 'SQL',
+  postgres: 'SQL',
+  sqlite: 'SQL',
+  oracle: 'SQL',
+  'pl/sql': 'SQL',
+  php: 'PHP',
+  javascript: 'JavaScript',
+  js: 'JavaScript',
+  'html/css/js': 'HTML/CSS/JS',
+  nosql: 'NoSQL',
+  mongodb: 'NoSQL',
+}
+
+export function normalizeDetectedLanguage(rawLanguage) {
+  const trimmed = String(rawLanguage || '').trim()
+  if (!trimmed || trimmed.includes('|')) {
+    return ''
+  }
+  const lower = trimmed.toLowerCase()
+  if (
+    lower === 'unknown' ||
+    lower === 'none' ||
+    lower === 'n/a' ||
+    lower === 'mixed' ||
+    lower === 'auto' ||
+    lower === 'auto-detect'
+  ) {
+    return ''
+  }
+  return DETECTED_LANGUAGE_MAP[lower] || trimmed
+}
+
 export function resolveLanguageSelection(language, customLanguage) {
   if (!language || language === AUTO_DETECT_LANGUAGE) {
     return { isAutoDetect: true, targetLanguage: '' }
@@ -198,9 +249,10 @@ function buildReferenceContextInstructions(referenceContext) {
 
   return `
 - Reference Context Rules (STRICT):
-  - STRICTLY use the exact table names, exact column names, and exact sample records provided in the Reference Context below. Do NOT invent or rename columns (e.g., if the table uses EmpID, EmpName, DeptID, JoinDate, HoursWorked, use those exact names—never change them to emp_id or employee_name).
-  - When writing INSERT queries for those tables, use the exact records/values from the Reference Context.
-  - For SELECT, UPDATE, DELETE, JOIN, SUBQUERY, PROCEDURE, CURSOR, and TRIGGER questions, assume the tables from Reference Context already exist—do NOT re-write CREATE TABLE statements unless the question explicitly asks to create or copy a table.`
+  - STRICTLY follow every table name, exact column name, data type, sample record, struct/class name, interface/method signature, formula, sample input/output format, and assignment constraint provided in the Reference Context below.
+  - NEVER invent, rename, or alter identifiers from Reference Context (for example, if the table uses EmpID, EmpName, DeptID, JoinDate, HoursWorked, or a struct uses struct Student, keep those exact names and casing).
+  - For SQL: when writing INSERT queries for Reference Context tables, use the exact sample records/values from Reference Context (or 5–7 matching rows when extra rows are needed).
+  - For SQL SELECT, UPDATE, DELETE, JOIN, SUBQUERY, PROCEDURE, CURSOR, and TRIGGER questions, assume the tables from Reference Context already exist—do NOT re-write CREATE TABLE statements unless the question explicitly asks to create or copy a table.`
 }
 
 export function buildSystemInstruction({
@@ -223,8 +275,13 @@ Follow these rules strictly so the code NEVER looks AI-written:
 - ZERO comments anywhere in the code (no //, /* */, #, or -- SQL comments). Never include any comments.
 - Strict Full Code Formatting (NO one-liners or compressed code):
   - NEVER write single-line for, while, if, or else statements (for example, NEVER write \`for(i=0; i<n; i++) scanf("%d", &a[i]);\` or \`if (a > b) max = a;\`).
-  - ALWAYS use proper curly braces { } on separate lines with clean 4-space indentation for every loop and conditional block (and for Python, always place loop/conditional bodies on their own 4-space indented lines).
+  - ALWAYS place opening and closing curly braces { and } on their own separate lines with clean 4-space indentation for every function, class, struct, loop (for, while, do-while), and conditional (if, else, switch) block. (For Python, always place every loop/conditional/function body on its own 4-space indented lines.)
   - Write complete, properly expanded, standard multi-line code—no shorthand, no ternary operators (? :), no single-line blocks, and no compressed formatting.
+- Complete Runnable Programs (C / C++ / Java / Python):
+  - For C, C++, and Java: ALWAYS write a complete runnable program with necessary headers/imports (#include <stdio.h>, #include <iostream>, import java.util.Scanner;, etc.) and a complete main() function/method (int main() or public static void main(String[] args)).
+  - For Python: write a complete runnable program with clean indentation, input() prompts, and print() outputs.
+  - Before every user input (scanf, cin, Scanner, input(), etc.), ALWAYS print a clear prompt message (using printf, cout, System.out.print, or input("...")) such as "Enter a string: ", "Enter first number: ", or "Enter array size: ".
+  - Before printing the final result, ALWAYS print a clear label like "Reversed string: ", "Sum is: ", "Factorial = ", etc.
 - Strict Multi-Line SQL Formatting (whenever writing SQL queries):
   - NEVER write SQL queries on a single line or chain multiple queries together on one line.
   - Preserve all \\n newlines and 4-space indentation inside the JSON "code" string.
@@ -236,9 +293,9 @@ Follow these rules strictly so the code NEVER looks AI-written:
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
   - INSERT INTO (Bulk Multi-Row Inserts, NEVER Repeated Single INSERTs):
-    * Whenever inserting data into a table (either explicitly asked or to populate a newly created table before running SELECT/UPDATE/JOIN queries), ALWAYS insert 5 to 7 realistic records (unless the question explicitly specifies a different row count).
+    * Whenever inserting data into a table (either explicitly asked or to populate a newly created table before running SELECT/UPDATE/JOIN queries), ALWAYS insert 5 to 7 realistic records (unless the question explicitly specifies a different row count or Reference Context already lists exact records).
     * NEVER write separate repeated INSERT INTO ...; statements for each row.
-    * ALWAYS combine all 5 to 7 rows into ONE single INSERT INTO query with VALUES on its own line and each row tuple indented by 4 spaces on its own line:
+    * ALWAYS combine all rows into ONE single INSERT INTO query with VALUES on its own line and each row tuple indented by 4 spaces on its own line:
       INSERT INTO Department (DeptID, DeptName, Location)
       VALUES
           (1, 'Computer Science', 'Block A'),
@@ -253,6 +310,16 @@ Follow these rules strictly so the code NEVER looks AI-written:
       SELECT *
       FROM Orders
       WHERE OrderDate BETWEEN '2026-01-01' AND '2026-06-30';
+  - Stored Procedures, Functions, Cursors & Triggers (Use DELIMITER //):
+    * Whenever writing a CREATE PROCEDURE, CREATE FUNCTION, CREATE TRIGGER, or block with CURSOR in SQL/MySQL, wrap it cleanly with DELIMITER // at the top, END // at the end, and DELIMITER ; on its own line:
+      DELIMITER //
+      CREATE PROCEDURE GetDepartmentEmployees(IN dept_id INT)
+      BEGIN
+          SELECT EmpID, EmpName
+          FROM Employee
+          WHERE DeptID = dept_id;
+      END //
+      DELIMITER ;
   - Label EVERY Query Sequentially as i), ii), iii), iv)...:
     * Whenever a single practical question requires multiple SQL queries (including any setup CREATE TABLE or INSERT INTO queries plus sub-questions), number EVERY query sequentially from i), ii), iii), iv)... separated by a blank line.
     * NEVER leave CREATE TABLE or INSERT INTO unnumbered above i):
@@ -276,9 +343,6 @@ Follow these rules strictly so the code NEVER looks AI-written:
       FROM Department
       ORDER BY DeptName;
   - Keep ZERO SQL comments (-- or /* */).
-- Always include clear Input and Output prompts:
-  - Before every user input (cin, scanf, Scanner, input(), etc.), ALWAYS print a clear prompt message like "Enter a string: ", "Enter first number: ", "Enter array size: ", etc.
-  - Before printing the final answer, ALWAYS print a clear label like "Reversed string: ", "Sum is: ", "Factorial = ", etc.
 - Use simple, beginner-friendly human logic (NOT competitive programming or optimized tricks):
   - Write the most straightforward, easy-to-understand logic a normal college student thinks of first.
   - For example, when reversing a string, DO NOT use in-place n / 2 swapping; instead, create a new empty string like rev = "" and run a basic backward for loop from n - 1 down to 0 to append characters.
@@ -293,18 +357,24 @@ export function buildExtractQuestionsRequest({
   questionsText,
   fileData,
 }) {
-  const systemInstruction = `You are a precise document schema and question extractor.
-Extract BOTH:
-1) "referenceContext": Any reference tables, schemas, column names, data type/constraint hints, and sample records/rows found before or between the questions (e.g., Table 1: Department, Table 2: Employee, etc.). Preserve EVERY table name, exact column name, data type/constraint hint, and all rows verbatim as clear text/markdown. If there are no reference tables, set "referenceContext" to "".
-2) "questions": EVERY SINGLE practical or programming question from the entire document or text across ALL pages in exact order.
+  const systemInstruction = `You are a precise document layout, schema, and question extractor capable of reading text PDFs, multi-column sheets, tables, code snippets, and scanned documents.
+Read EVERY page from Page 1 to the final page carefully and extract ALL THREE fields:
+1) "detectedLanguage": Identify the primary programming language, query language, or technology of the assignment (for example: "C", "C++", "Java", "Python", "SQL", "PHP", or "JavaScript").
+2) "referenceContext": Capture ANY shared context found anywhere in the document (before, between, or after questions)—including SQL reference tables, column names, data types/constraints, sample rows/records, C/C++ struct definitions, Java class/interface signatures, given formulas, or sample input/output formats and general lab constraints. Preserve every table name, exact column name, constraint hint, struct/class/signature, and sample row verbatim as clear plain text or markdown. If there is no shared reference context, set "referenceContext" to "".
+3) "questions": Extract EVERY SINGLE numbered practical or programming question from Page 1 through the last page in exact order.
 
 Rules:
-- Extract EVERY SINGLE question from the entire document. Do not skip any question or stop early.
-- Keep sub-parts grouped under their parent practical question: if a practical question has sub-parts (such as i), ii), iii) or (a), (b), (c)), keep ALL those sub-parts together inside that single parent question string instead of splitting every sub-part into separate practicals.
-- If there is only 1 question, return a 1-element "questions" array: ["Question 1..."].
-- Keep each question complete and clear as its own item.
-- Do NOT generate code yet.
-- Return ONLY a valid JSON object in this exact format: { "referenceContext": "...", "questions": ["1. ...", "2. ..."] }.`
+- Read every single page from start to finish; NEVER stop early, summarize, or skip questions.
+- Keep sub-parts (a, b, c or i, ii, iii) and bullet constraints attached to their parent question inside one question string instead of splitting sub-parts into separate items.
+- NEVER merge two distinct numbered questions together.
+- If there is only 1 question, return a 1-element "questions" array: ["1. ..."].
+- Do NOT generate solution code yet.
+- Return ONLY a valid JSON object matching this exact structure:
+{
+  "detectedLanguage": "C | C++ | Java | Python | SQL | PHP | JavaScript",
+  "referenceContext": "...",
+  "questions": ["1. ...", "2. ..."]
+}`
 
   let contents
   if (inputMode === 'upload') {
@@ -319,10 +389,13 @@ Rules:
         },
       },
       {
-        text: `Extract all reference table schemas/sample data into "referenceContext" AND EVERY SINGLE question across ALL pages in order into "questions".
-Preserve every table name, exact column name, constraint hint, and all sample rows verbatim inside "referenceContext" (or "" if none).
-Do not skip any question or stop early. If a question has sub-parts (i), ii), iii) or (a), (b), (c)), keep them grouped together inside their parent practical question.
-Return ONLY a valid JSON object: { "referenceContext": "...", "questions": ["1. ...", "2. ..."] }.`,
+        text: `Read EVERY page from page 1 to the final page of this document.
+Extract:
+1. "detectedLanguage": Primary programming or query language (e.g., "C", "C++", "Java", "Python", "SQL", "PHP", "JavaScript").
+2. "referenceContext": ALL shared reference tables, schemas, column names, constraints, sample rows, struct/class/method definitions, formulas, sample I/O formats, or general constraints found anywhere in the PDF (verbatim, or "" if none).
+3. "questions": EVERY numbered question across ALL pages in exact order, keeping sub-parts (a, b, c / i, ii, iii) and bullet constraints attached to their parent question without merging separate questions.
+
+Return ONLY valid JSON: { "detectedLanguage": "...", "referenceContext": "...", "questions": ["1. ...", "2. ..."] }.`,
       },
     ]
   } else if (inputMode === 'paste') {
@@ -332,11 +405,8 @@ Return ONLY a valid JSON object: { "referenceContext": "...", "questions": ["1. 
         'Please paste at least one practical question first.',
       )
     }
-    contents = `Extract any reference table schemas/sample data into "referenceContext" AND EVERY SINGLE question in order into "questions".
-Preserve every table name, exact column name, constraint hint, and all sample rows verbatim inside "referenceContext" (or "" if none).
-If there is only 1 question, return a 1-element "questions" array. Do not skip any question or stop early.
-If a question has sub-parts (i), ii), iii) or (a), (b), (c)), keep them grouped together inside their parent practical question.
-Return ONLY a valid JSON object: { "referenceContext": "...", "questions": ["1. ...", "2. ..."] }.
+    contents = `Extract "detectedLanguage", "referenceContext" (any shared tables, column names, sample rows, struct/class signatures, formulas, or constraints verbatim, or "" if none), and EVERY numbered question in exact order into "questions" (keeping sub-parts a/b/c or i/ii/iii attached to their parent question).
+Return ONLY valid JSON: { "detectedLanguage": "...", "referenceContext": "...", "questions": ["1. ...", "2. ..."] }.
 
 Text:
 ${trimmed}`
@@ -352,7 +422,8 @@ ${trimmed}`
       systemInstruction,
       responseMimeType: 'application/json',
       responseSchema: EXTRACTION_RESPONSE_SCHEMA,
-      maxOutputTokens: MAX_OUTPUT_TOKENS,
+      maxOutputTokens: EXTRACTION_MAX_OUTPUT_TOKENS,
+      temperature: EXTRACTION_TEMPERATURE,
     },
   }
 }
@@ -438,12 +509,14 @@ export function parseExtractedQuestions(rawText) {
     )
   }
 
+  let detectedLanguage = ''
   let referenceContext = ''
   let rawQuestions = null
 
   if (Array.isArray(parsed)) {
     rawQuestions = parsed
   } else if (parsed && typeof parsed === 'object') {
+    detectedLanguage = normalizeDetectedLanguage(parsed.detectedLanguage)
     referenceContext =
       typeof parsed.referenceContext === 'string'
         ? parsed.referenceContext.trim()
@@ -467,6 +540,7 @@ export function parseExtractedQuestions(rawText) {
   }
 
   return {
+    detectedLanguage,
     referenceContext,
     questions,
   }

@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai'
 import {
   buildBatchCodeRequest,
   buildExtractQuestionsRequest,
+  EXTRACTION_GEMINI_MODELS,
   generateWithModelFallback,
   getErrorStatus,
   isInvalidApiKeyError,
@@ -74,11 +75,13 @@ export default async function handler(req, res) {
         ai,
         contents,
         config,
+        models: EXTRACTION_GEMINI_MODELS,
       })
-      const { referenceContext, questions } = parseExtractedQuestions(
-        response.text,
-      )
-      return res.status(200).json({ referenceContext, questions })
+      const { detectedLanguage, referenceContext, questions } =
+        parseExtractedQuestions(response.text)
+      return res
+        .status(200)
+        .json({ detectedLanguage, referenceContext, questions })
     }
 
     const { contents, config } = buildBatchCodeRequest({

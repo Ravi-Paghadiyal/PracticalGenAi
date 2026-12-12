@@ -3,11 +3,13 @@ import {
   AlertCircle,
   AlignLeft,
   BookOpen,
+  Check,
   ChevronDown,
   FileImage,
   FileText,
   Loader2,
   PenLine,
+  ScanSearch,
   Sparkles,
   Upload,
   X,
@@ -59,6 +61,7 @@ function InputSection({
   headerDetails,
   onHeaderChange,
   language,
+  detectedLanguage,
   onLanguageChange,
   customLanguage,
   onCustomLanguageChange,
@@ -71,6 +74,10 @@ function InputSection({
   uploadedFile,
   onFileUpload,
   onRemoveFile,
+  referenceContext,
+  onReferenceContextChange,
+  extractedCount,
+  onExtractFirst,
   onGenerate,
   isGenerating,
   generationStatus,
@@ -80,6 +87,7 @@ function InputSection({
 }) {
   const [isDragging, setIsDragging] = useState(false)
   const [fileError, setFileError] = useState('')
+  const [isContextExpanded, setIsContextExpanded] = useState(false)
   const fileInputRef = useRef(null)
 
   useEffect(() => {
@@ -261,6 +269,15 @@ function InputSection({
               />
             </div>
           </div>
+
+          {language === AUTO_DETECT_OPTION && detectedLanguage && (
+            <div className="flex items-center">
+              <span className="inline-flex items-center gap-1.5 border-2 border-black bg-[#BEF264] px-2.5 py-1 font-mono text-[11px] font-black uppercase text-black shadow-[2px_2px_0px_0px_#000]">
+                <Check className="h-3.5 w-3.5" strokeWidth={3} />
+                <span>Detected &amp; Locked: {detectedLanguage}</span>
+              </span>
+            </div>
+          )}
 
           {language === OTHER_CUSTOM_OPTION && (
             <div>
@@ -471,9 +488,25 @@ function InputSection({
                     </button>
                   </div>
 
-                  <p className="mt-3 text-center font-mono text-[11px] font-bold uppercase text-neutral-700">
-                    File attached and ready
-                  </p>
+                  <div className="mt-3 flex items-center justify-between gap-2 flex-wrap">
+                    <p className="font-mono text-[11px] font-bold uppercase text-neutral-700">
+                      {extractedCount > 0
+                        ? `${extractedCount} questions extracted`
+                        : 'File attached and ready'}
+                    </p>
+
+                    {extractedCount === 0 && (
+                      <button
+                        type="button"
+                        disabled={isGenerating}
+                        onClick={onExtractFirst}
+                        className="inline-flex items-center gap-1.5 border-2 border-black bg-white hover:bg-[#A5F3FC] px-2.5 py-1 font-mono text-[11px] font-bold uppercase text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer"
+                      >
+                        <ScanSearch className="h-3.5 w-3.5" strokeWidth={2.5} />
+                        <span>Scan PDF Context First</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -484,6 +517,50 @@ function InputSection({
                 >
                   {fileError}
                 </p>
+              )}
+            </div>
+          )}
+
+          {Boolean(referenceContext) && (
+            <div className="border-2 border-black bg-[#FFF9DB] shadow-[3px_3px_0px_0px_#000]">
+              <button
+                type="button"
+                aria-expanded={isContextExpanded}
+                onClick={() => setIsContextExpanded((prev) => !prev)}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#FEF08A] transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Check className="h-3.5 w-3.5 shrink-0 text-black" strokeWidth={3} />
+                  <span className="font-mono text-[11px] font-black uppercase text-black truncate">
+                    View / Edit PDF Context (Tables / Schemas / Notes)
+                  </span>
+                </div>
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 text-black transition-transform ${
+                    isContextExpanded ? 'rotate-180' : ''
+                  }`}
+                  strokeWidth={2.5}
+                />
+              </button>
+
+              {isContextExpanded && (
+                <div className="border-t-2 border-black bg-white p-3 space-y-2">
+                  <label
+                    htmlFor="reference-context-editor"
+                    className="block font-mono text-[10px] font-bold uppercase text-neutral-700"
+                  >
+                    Shared tables, column names, sample rows, structs &amp; notes sent with every batch
+                  </label>
+                  <textarea
+                    id="reference-context-editor"
+                    rows={6}
+                    disabled={isGenerating}
+                    value={referenceContext}
+                    onChange={(e) => onReferenceContextChange(e.target.value)}
+                    placeholder="Extracted tables, schemas, or instructions..."
+                    className="w-full border-2 border-black bg-[#FFFDF5] px-2.5 py-2 font-mono text-xs leading-relaxed text-black focus:bg-white focus:outline-none focus:shadow-[2px_2px_0px_0px_#000] disabled:bg-neutral-100 resize-y"
+                  />
+                </div>
               )}
             </div>
           )}

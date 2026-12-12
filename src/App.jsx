@@ -8,6 +8,7 @@ import {
   clearExtractionState,
   clearLegacyWorkspaceStorage,
   clearStoredApiKey,
+  extractSheetContextAndQuestions,
   generateBatchesFromIndex,
   generatePracticalCode,
   getEffectiveApiKey,
@@ -48,6 +49,9 @@ function App() {
   }))
   const [language, setLanguage] = useState(
     () => initialForm?.language || 'Auto-Detect (from questions)',
+  )
+  const [detectedLanguage, setDetectedLanguage] = useState(
+    () => initialForm?.detectedLanguage || '',
   )
   const [customLanguage, setCustomLanguage] = useState(
     () => initialForm?.customLanguage || '',
@@ -93,6 +97,7 @@ function App() {
     saveFormStateToStorage({
       headerDetails,
       language,
+      detectedLanguage,
       customLanguage,
       referenceBook,
       inputMode,
@@ -101,6 +106,7 @@ function App() {
   }, [
     headerDetails,
     language,
+    detectedLanguage,
     customLanguage,
     referenceBook,
     inputMode,
@@ -132,6 +138,7 @@ function App() {
     setGeneratedPracticals([])
     setExtractedQuestions([])
     setReferenceContext('')
+    setDetectedLanguage('')
     setCurrentPracticalIndex(0)
     savePracticalsToStorage([])
     clearExtractionState()
@@ -163,6 +170,9 @@ function App() {
 
   const handleLanguageChange = (nextLanguage) => {
     clearErrorState()
+    if (nextLanguage !== 'Auto-Detect (from questions)') {
+      setDetectedLanguage('')
+    }
     setLanguage(nextLanguage)
   }
 
@@ -206,10 +216,16 @@ function App() {
     setSettingsNotice('')
   }
 
+  const effectiveLanguage =
+    language === 'Auto-Detect (from questions)' && detectedLanguage
+      ? detectedLanguage
+      : language
+
   const runBatchesFromIndex = async ({
     questions,
     startIndex,
     apiKey,
+    languageOverride = effectiveLanguage,
     contextText = referenceContext,
     clearExisting = false,
   }) => {
@@ -231,7 +247,7 @@ function App() {
       await generateBatchesFromIndex({
         questions,
         startIndex,
-        language,
+        language: languageOverride,
         customLanguage,
         referenceBook,
         referenceContext: contextText,
@@ -279,6 +295,49 @@ function App() {
     setSettingsNotice('')
   }
 
+  const handleExtractFirst = async () => {
+    if (isGenerating) return
+    clearErrorState()
+
+    const currentKey = getEffectiveApiKey()
+    if (!currentKey) {
+      setStoredApiKey('')
+      openSettingsModal('Please enter your Gemini API Key first.')
+      return
+    }
+
+    setIsGenerating(true)
+    setGenerationStatus('Reading PDF/image schemas & questions...')
+
+    try {
+      const {
+        detectedLanguage: nextDetected,
+        referenceContext: nextContext,
+        questions,
+      } = await extractSheetContextAndQuestions({
+        inputMode,
+        questionsText,
+        uploadedFile,
+        apiKey: currentKey,
+        onProgress: (statusText) => setGenerationStatus(statusText),
+      })
+
+      setGeneratedPracticals([])
+      setCurrentPracticalIndex(0)
+      setExtractedQuestions(questions)
+      setReferenceContext(nextContext || '')
+      setDetectedLanguage(nextDetected || '')
+    } catch (err) {
+      handleGenerationError(
+        err,
+        'Failed to extract questions and context from the file. Please try again.',
+      )
+    } finally {
+      setIsGenerating(false)
+      setGenerationStatus('')
+    }
+  }
+
   const handleGenerate = async () => {
     clearErrorState()
 
@@ -289,10 +348,9 @@ function App() {
       return
     }
 
-    // Resume directly from completed count if pending questions remain for the same input
+    // Use already-extracted questions & user-edited context without re-running Step 1
     if (
       extractedQuestions.length > 0 &&
-      generatedPracticals.length > 0 &&
       generatedPracticals.length < extractedQuestions.length
     ) {
       await runBatchesFromIndex({
@@ -308,6 +366,7 @@ function App() {
     setGeneratedPracticals([])
     setExtractedQuestions([])
     setReferenceContext('')
+    setDetectedLanguage('')
     setCurrentPracticalIndex(0)
 
     try {
@@ -320,9 +379,14 @@ function App() {
         uploadedFile,
         apiKey: currentKey,
         onProgress: (statusText) => setGenerationStatus(statusText),
-        onQuestionsExtracted: (questions, extractedContext) => {
+        onQuestionsExtracted: (
+          questions,
+          extractedContext,
+          extractedLanguage,
+        ) => {
           setExtractedQuestions(questions)
           setReferenceContext(extractedContext || '')
+          setDetectedLanguage(extractedLanguage || '')
         },
         onBatchComplete: (batch) => {
           setGeneratedPracticals((prev) => [...prev, ...attachIds(batch)])
@@ -437,7 +501,7 @@ function App() {
 
     try {
       const updated = await regenerateSinglePractical({
-        language,
+        language: effectiveLanguage,
         customLanguage,
         referenceBook,
         referenceContext,
@@ -507,7 +571,7 @@ function App() {
     language === 'Other (Custom)'
       ? customLanguage.trim() || 'Custom'
       : language === 'Auto-Detect (from questions)'
-        ? 'Auto-Detected'
+        ? detectedLanguage || 'Auto-Detected'
         : language
 
   const hasApiKey = Boolean(storedApiKey)
@@ -576,6 +640,7 @@ function App() {
             headerDetails={headerDetails}
             onHeaderChange={handleHeaderChange}
             language={language}
+            detectedLanguage={detectedLanguage}
             onLanguageChange={handleLanguageChange}
             customLanguage={customLanguage}
             onCustomLanguageChange={handleCustomLanguageChange}
@@ -588,6 +653,10 @@ function App() {
             uploadedFile={uploadedFile}
             onFileUpload={handleFileUpload}
             onRemoveFile={handleRemoveFile}
+            referenceContext={referenceContext}
+            onReferenceContextChange={setReferenceContext}
+            extractedCount={extractedQuestions.length}
+            onExtractFirst={handleExtractFirst}
             onGenerate={handleGenerate}
             isGenerating={isGenerating}
             generationStatus={generationStatus}

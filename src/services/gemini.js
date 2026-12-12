@@ -3,6 +3,8 @@ import {
   BATCH_SIZE,
   buildBatchCodeRequest,
   buildExtractQuestionsRequest,
+  EXTRACTION_GEMINI_MODELS,
+  EXTRACTION_TIMEOUT_MS,
   GEMINI_MODELS,
   INTER_BATCH_DELAY_MS,
   isInvalidApiKeyError,
@@ -239,12 +241,12 @@ export function clearExtractionState() {
 }
 
 function resolveMimeType(file) {
-  if (file.type) return file.type
   const lower = file.name.toLowerCase()
+  if (lower.endsWith('.pdf')) return 'application/pdf'
+  if (file.type && file.type !== 'application/octet-stream') return file.type
   if (lower.endsWith('.png')) return 'image/png'
   if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg'
-  if (lower.endsWith('.pdf')) return 'application/pdf'
-  return 'application/octet-stream'
+  return file.type || 'application/octet-stream'
 }
 
 function readBlobAsBase64(blob, mimeType) {
@@ -339,7 +341,7 @@ async function compressImageForUpload(file) {
 export async function fileToBase64(file) {
   if (file.size > MAX_UPLOAD_BYTES) {
     throw new ValidationError(
-      'Uploaded file is too large (max 8 MB). Please use a smaller PNG, JPG, or PDF.',
+      'Uploaded file is too large (max 14 MB). Please use a smaller PNG, JPG, or PDF.',
     )
   }
 
@@ -370,6 +372,9 @@ function formatRestRequestBody({ contents, config }) {
       responseMimeType: config.responseMimeType,
       responseSchema: config.responseSchema,
       maxOutputTokens: config.maxOutputTokens,
+      ...(typeof config.temperature === 'number'
+        ? { temperature: config.temperature }
+        : {}),
     },
   }
 
@@ -427,8 +432,8 @@ async function pauseWithCountdown(seconds, onProgress, sleepFn) {
   }
 }
 
-function getOrderedModels(baseModels) {
-  if (!stickyWorkingModel) {
+function getOrderedModels(baseModels, useSticky = true) {
+  if (!useSticky || !stickyWorkingModel) {
     return baseModels
   }
   return [
@@ -600,7 +605,7 @@ export async function callGeminiRestWithFallback({
           return null
         }
 
-        stickyWorkingModel = model
+        stickyWorkingModel = models === GEMINI_MODELS ? model : stickyWorkingModel
         return text
       }
 
@@ -646,13 +651,13 @@ export async function callGeminiRestWithFallback({
   }
 
   for (let round = 0; round < maxRetryRounds; round += 1) {
-    const orderedModels = getOrderedModels(models)
+    const orderedModels = getOrderedModels(models, models === GEMINI_MODELS)
     const primaryResult = await tryCandidateModels(orderedModels)
     if (primaryResult !== null) {
       return primaryResult
     }
 
-    if (models === GEMINI_MODELS) {
+    if (models === GEMINI_MODELS || models === EXTRACTION_GEMINI_MODELS) {
       const discovered = await discoverFallbackModels(apiKey, orderedModels)
       if (discovered.length > 0) {
         const discoveredResult = await tryCandidateModels(discovered)
@@ -756,25 +761,18 @@ export async function generateBatchesFromIndex({
   return completed
 }
 
-export async function generatePracticalCode({
-  language,
-  customLanguage,
-  referenceBook,
+export async function extractSheetContextAndQuestions({
   inputMode,
   questionsText,
   uploadedFile,
   apiKey,
   onProgress,
-  onQuestionsExtracted,
-  onBatchComplete,
   ...restOptions
 }) {
   const trimmedKey = sanitizeApiKey(apiKey || getEffectiveApiKey())
   if (!trimmedKey) {
     throw new ApiKeyError('Please enter your Gemini API Key first.')
   }
-
-  resolveLanguageSelection(language, customLanguage)
 
   let extractPayload
   if (inputMode === 'upload') {
@@ -804,11 +802,50 @@ export async function generatePracticalCode({
   }
 
   const extractRequest = buildExtractQuestionsRequest(extractPayload)
+  const extractStatus =
+    inputMode === 'upload'
+      ? 'Reading PDF/image schemas & questions...'
+      : 'Extracting questions...'
+  onProgress?.(extractStatus)
+
+  const rawExtractText = await callGeminiRestWithFallback({
+    ...extractRequest,
+    apiKey: trimmedKey,
+    models: EXTRACTION_GEMINI_MODELS,
+    timeoutMs:
+      inputMode === 'upload' ? EXTRACTION_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
+    onProgress,
+    statusLabel: extractStatus,
+    ...restOptions,
+  })
+
+  return parseExtractedQuestions(rawExtractText)
+}
+
+export async function generatePracticalCode({
+  language,
+  customLanguage,
+  referenceBook,
+  inputMode,
+  questionsText,
+  uploadedFile,
+  apiKey,
+  onProgress,
+  onQuestionsExtracted,
+  onBatchComplete,
+  ...restOptions
+}) {
+  const trimmedKey = sanitizeApiKey(apiKey || getEffectiveApiKey())
+  if (!trimmedKey) {
+    throw new ApiKeyError('Please enter your Gemini API Key first.')
+  }
+
+  const languageSpec = resolveLanguageSelection(language, customLanguage)
 
   // Fast single-call mode for short pasted text (1-2 lines, single question)
   if (inputMode === 'paste' && isSingleShortQuestion(questionsText)) {
     const singleQuestion = normalizeSingleQuestionText(questionsText)
-    onQuestionsExtracted?.([singleQuestion], '')
+    onQuestionsExtracted?.([singleQuestion], '', '')
 
     return generateBatchesFromIndex({
       questions: [singleQuestion],
@@ -824,25 +861,27 @@ export async function generatePracticalCode({
     })
   }
 
-  // Step 1: Extract referenceContext + ALL questions across all pages
-  const extractStatus = 'Extracting questions...'
-  onProgress?.(extractStatus)
-  const rawExtractText = await callGeminiRestWithFallback({
-    ...extractRequest,
-    apiKey: trimmedKey,
-    onProgress,
-    statusLabel: extractStatus,
-    ...restOptions,
-  })
-  const { referenceContext, questions } =
-    parseExtractedQuestions(rawExtractText)
-  onQuestionsExtracted?.(questions, referenceContext)
+  // Step 1: Universal multimodal extraction (detectedLanguage + referenceContext + ALL questions)
+  const { detectedLanguage, referenceContext, questions } =
+    await extractSheetContextAndQuestions({
+      inputMode,
+      questionsText,
+      uploadedFile,
+      apiKey: trimmedKey,
+      onProgress,
+      ...restOptions,
+    })
+
+  const effectiveLanguage =
+    languageSpec.isAutoDetect && detectedLanguage ? detectedLanguage : language
+
+  onQuestionsExtracted?.(questions, referenceContext, detectedLanguage)
 
   // Step 2: Generate code in paced batches of 2 questions with 2s delay
   return generateBatchesFromIndex({
     questions,
     startIndex: 0,
-    language,
+    language: effectiveLanguage,
     customLanguage,
     referenceBook,
     referenceContext,

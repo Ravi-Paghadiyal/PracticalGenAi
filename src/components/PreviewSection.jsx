@@ -686,7 +686,11 @@ function PreviewSection({
                     className="inline-flex items-center gap-1.5 border-2 border-black bg-[#BEF264] hover:bg-[#A3E635] px-3 py-1.5 font-mono text-xs font-black uppercase text-black shadow-[2px_2px_0px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
                   >
                     <Play className="h-3.5 w-3.5" strokeWidth={2.5} />
-                    <span>Resume from #1</span>
+                    <span>
+                      {isRateLimitHit
+                        ? 'Resume from #1'
+                        : `Start Generating (${totalExtractedCount})`}
+                    </span>
                   </button>
                 </div>
               </div>
