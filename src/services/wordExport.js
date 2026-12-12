@@ -1,44 +1,19 @@
 import {
   AlignmentType,
-  BorderStyle,
   Document,
-  HeightRule,
   Packer,
   Paragraph,
-  Table,
-  TableCell,
-  TableRow,
   TextRun,
   VerticalAlign,
-  WidthType,
 } from 'docx'
 import fileSaver from 'file-saver'
-import {
-  calculateOutputSpace,
-  isSqlPractical,
-  stripQuestionNumberPrefix,
-} from '../shared/outputSpace.js'
+import { isSqlPractical, stripQuestionNumberPrefix } from '../shared/outputSpace.js'
 
 const saveAs = fileSaver?.saveAs || fileSaver
 
-const PAGE_PRINTABLE_WIDTH = 9000
-
 export { isSqlPractical }
 
-const NONE_BORDER = {
-  style: BorderStyle.NONE,
-  size: 0,
-  color: 'auto',
-}
-
-const BORDERLESS_TABLE_BORDERS = {
-  top: NONE_BORDER,
-  bottom: NONE_BORDER,
-  left: NONE_BORDER,
-  right: NONE_BORDER,
-  insideHorizontal: NONE_BORDER,
-  insideVertical: NONE_BORDER,
-}
+const OUTPUT_EMPTY_PARAGRAPH_COUNT = 5
 
 const PAGE_CONFIG = {
   margin: {
@@ -163,42 +138,17 @@ function buildCodeParagraphs(code) {
   )
 }
 
-function buildOutputSpaceTable(outputHeightTwips) {
-  return new Table({
-    width: { size: PAGE_PRINTABLE_WIDTH, type: WidthType.DXA },
-    columnWidths: [PAGE_PRINTABLE_WIDTH],
-    borders: BORDERLESS_TABLE_BORDERS,
-    rows: [
-      new TableRow({
-        height: {
-          value: outputHeightTwips,
-          rule: HeightRule.ATLEAST,
-        },
-        children: [
-          new TableCell({
-            width: { size: PAGE_PRINTABLE_WIDTH, type: WidthType.DXA },
-            borders: BORDERLESS_TABLE_BORDERS,
-            children: [
-              new Paragraph({
-                children: [],
-              }),
-            ],
-          }),
-        ],
-      }),
-    ],
-  })
+function buildOutputEmptyParagraphs(count = OUTPUT_EMPTY_PARAGRAPH_COUNT) {
+  return Array.from({ length: count }, () => new Paragraph({ text: '' }))
 }
 
-function buildPracticalSection(item, index, language) {
+function buildPracticalSection(item, index) {
   const practicalNo = item.number || index + 1
   const questionText = stripQuestionNumberPrefix(item.question)
-  const { outputTwips } = calculateOutputSpace(language, item.code)
 
   return [
     new Paragraph({
-      pageBreakBefore: index > 0,
-      spacing: { after: 200 },
+      spacing: { before: index > 0 ? 320 : 0, after: 200 },
       children: [
         new TextRun({
           text: `Practical ${practicalNo}: `,
@@ -226,22 +176,18 @@ function buildPracticalSection(item, index, language) {
         }),
       ],
     }),
-    buildOutputSpaceTable(outputTwips),
+    ...buildOutputEmptyParagraphs(),
   ]
 }
 
-export function buildPracticalDocument({
-  headerDetails,
-  practicals,
-  language = '',
-}) {
+export function buildPracticalDocument({ headerDetails, practicals }) {
   if (!practicals || practicals.length === 0) {
     throw new Error('Add or generate at least one practical before exporting.')
   }
 
   const coverChildren = buildCoverPage(headerDetails)
   const practicalChildren = practicals.flatMap((item, index) =>
-    buildPracticalSection(item, index, language),
+    buildPracticalSection(item, index),
   )
 
   const sections = []
@@ -267,12 +213,8 @@ export function buildPracticalDocument({
   return new Document({ sections })
 }
 
-export async function exportPracticalsToDocx({
-  headerDetails,
-  practicals,
-  language = '',
-}) {
-  const doc = buildPracticalDocument({ headerDetails, practicals, language })
+export async function exportPracticalsToDocx({ headerDetails, practicals }) {
+  const doc = buildPracticalDocument({ headerDetails, practicals })
   const blob = await Packer.toBlob(doc)
   const fileName = buildSafeFileName(headerDetails.subjectName)
   saveAs(blob, fileName)
