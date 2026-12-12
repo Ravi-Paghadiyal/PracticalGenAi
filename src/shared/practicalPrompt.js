@@ -311,7 +311,16 @@ Follow these rules strictly so the code NEVER looks AI-written:
       FROM Orders
       WHERE OrderDate BETWEEN '2026-01-01' AND '2026-06-30';
   - Stored Procedures, Functions, Cursors & Triggers (Use DELIMITER //):
-    * Whenever writing a CREATE PROCEDURE, CREATE FUNCTION, CREATE TRIGGER, or block with CURSOR in SQL/MySQL, wrap it cleanly with DELIMITER // at the top, END // at the end, and DELIMITER ; on its own line:
+    * Whenever writing a CREATE PROCEDURE, CREATE FUNCTION, CREATE TRIGGER, or block with CURSOR in SQL/MySQL, wrap it cleanly with DELIMITER // at the top, END // at the end, and DELIMITER ; on its own line.
+  - Dynamic & Complete Related Sub-Queries (No Fixed Query Count):
+    * Do NOT force or restrict a fixed number of sub-queries (like 2 or 3) per practical. Dynamically generate EVERY related query needed to fully answer, execute, and verify that specific practical in MySQL Workbench, numbering them sequentially as i), ii), iii), iv)... separated by a blank line.
+    * NEVER leave setup or follow-up queries unnumbered—label every query starting from i):
+      - Multi-Requirement Questions: If a question asks for multiple tasks, constraints, or operations (e.g., multiple queries, multiple constraints, or TRUNCATE, DROP, and RENAME), write a separate numbered sub-query (i), ii), iii)...) for EVERY single task—never skip any sub-part or combine two distinct operations into one block.
+      - DDL / DML Operations (CREATE, ALTER, INSERT, UPDATE, DELETE, RENAME): Alongside the main query (or queries), include all related follow-up/verification queries needed to populate or verify output in MySQL Workbench (such as multi-row INSERT + SELECT * after CREATE TABLE, or DESCRIBE / SELECT * after ALTER, INSERT, UPDATE, or DELETE).
+      - Procedures, Functions, Cursors & Triggers: Write the DELIMITER // ... END // DELIMITER ; definition block as i), followed by all related test/execution queries (CALL ...;, SELECT func(...);, or trigger-firing INSERT/UPDATE/DELETE + SELECT * from the target or audit table) as ii), iii), etc., so the output can be executed and verified.
+      - Standalone SELECT / JOIN / Subquery Questions: If the question asks for a single query on existing tables, write just i) (or i), ii)... if multiple queries are requested). Assume tables from Reference Context already exist—do NOT repeat CREATE TABLE unless the question asks to create or copy a table.
+    * Example (Procedure + Test Execution):
+      i)
       DELIMITER //
       CREATE PROCEDURE GetDepartmentEmployees(IN dept_id INT)
       BEGIN
@@ -320,28 +329,15 @@ Follow these rules strictly so the code NEVER looks AI-written:
           WHERE DeptID = dept_id;
       END //
       DELIMITER ;
-  - Label EVERY Query Sequentially as i), ii), iii), iv)...:
-    * Whenever a single practical question requires multiple SQL queries (including any setup CREATE TABLE or INSERT INTO queries plus sub-questions), number EVERY query sequentially from i), ii), iii), iv)... separated by a blank line.
-    * NEVER leave CREATE TABLE or INSERT INTO unnumbered above i):
-      i)
-      CREATE TABLE Department (
-          DeptID INT PRIMARY KEY,
-          DeptName VARCHAR(50) NOT NULL UNIQUE
-      );
 
       ii)
-      INSERT INTO Department (DeptID, DeptName)
-      VALUES
-          (1, 'Computer Science'),
-          (2, 'Information Technology'),
-          (3, 'Electronics'),
-          (4, 'Mechanical'),
-          (5, 'Civil Engineering');
+      CALL GetDepartmentEmployees(1);
 
-      iii)
-      SELECT DeptID, DeptName
-      FROM Department
-      ORDER BY DeptName;
+      Example (Standalone Query on Existing Table):
+      i)
+      SELECT EmpID, EmpName, DeptID
+      FROM Employee
+      ORDER BY EmpName;
   - Keep ZERO SQL comments (-- or /* */).
 - Use simple, beginner-friendly human logic (NOT competitive programming or optimized tricks):
   - Write the most straightforward, easy-to-understand logic a normal college student thinks of first.
